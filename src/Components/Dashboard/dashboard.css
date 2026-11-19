@@ -1176,9 +1176,15 @@
 .ledger-header,
 .ledger-row {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(85px, 1fr) minmax(90px, 0.8fr) minmax(78px, 0.7fr);
+  grid-template-columns: minmax(0, 2fr) minmax(85px, 1fr) minmax(90px, 0.8fr) minmax(78px, 0.7fr) minmax(0, auto);
   align-items: center;
   gap: 12px;
+}
+
+.ledger-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
 }
 
 .ledger-header {
@@ -1760,4 +1766,30 @@
   .secondary-button {
     transition: none;
   }
+}
+
+/* ── Phase 1 additions ─────────────────────────────────────── */
+
+.workspace-success {
+  border-color: #d9e5d9;
+  background: #f2f7f0;
+  color: #476849;
+}
+
+.client-delete-confirm p {
+  margin: 0 0 12px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.client-card {
+  flex-wrap: wrap;
+}
+
+/* Dark-mode workspace-success */
+:root[data-theme='dark'] .workspace-success {
+  border-color: #2d4a2d;
+  background: #0f1f0f;
+  color: #7ec27e;
 }

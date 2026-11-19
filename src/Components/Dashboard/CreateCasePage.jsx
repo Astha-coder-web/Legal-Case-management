@@ -1,63 +1,91 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
 
-function localDateTime(value) {
-  if (!value) return ''
-  const date = new Date(value)
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16)
-}
+export default function CreateCasePage({ clients, onSave, onCancel, busy, caseItem }) {
+  const isEditing = Boolean(caseItem)
+  const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
 
-export default function CreateCasePage({
-  clients,
-  onSave,
-  onCancel,
-  busy,
-  caseItem,
-}) {
-  const hasSavedClient = clients.some((client) => client.name === caseItem?.client_name)
   const [useCustomClient, setUseCustomClient] = useState(
     Boolean(caseItem?.client_name && !hasSavedClient),
   )
+
+  // When caseItem changes (switching from create → edit) reset the custom
+  // client toggle so the dropdown pre-selects the stored client correctly.
+  useEffect(() => {
+    setUseCustomClient(Boolean(caseItem?.client_name && !hasSavedClient))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [caseItem?.id])
+
+  useEffect(() => {
+    document.title = `${isEditing ? 'Edit case' : 'Create a case'} | LegalSmart`
+  }, [isEditing])
 
   function handleSubmit(event) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
     const localHearing = form.get('hearing-at')
     const clientChoice = form.get('client-choice')
+
+    // Fix: convert the datetime-local value to an ISO string WITH timezone offset
+    // so the backend always receives timezone-aware datetimes.
+    const hearingAtISO = localInputToISO(localHearing)
+    if (!hearingAtISO) {
+      return // form validation will catch this
+    }
+
     onSave({
-      case_name: form.get('case-name').trim(),
-      client_name: clientChoice === '__custom__'
-        ? form.get('client-name').trim()
-        : clientChoice,
-      case_number: form.get('case-number').trim(),
-      case_type: form.get('case-type'),
-      court_name: form.get('court-name').trim(),
-      status: form.get('status'),
-      hearing_at: new Date(localHearing).toISOString(),
+      case_name:        form.get('case-name').trim(),
+      client_name:      clientChoice === '__custom__'
+                          ? form.get('client-name').trim()
+                          : clientChoice,
+      case_number:      form.get('case-number').trim(),
+      case_type:        form.get('case-type'),
+      court_name:       form.get('court-name').trim(),
+      status:           form.get('status'),
+      hearing_at:       hearingAtISO,
+      // Always send the browser's current IANA timezone name.
+      // On edit we preserve this; the backend stores it and echoes it back.
       hearing_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      notes: form.get('notes').trim(),
-      attachments: form.getAll('attachments').filter((file) => file.size > 0),
+      notes:            form.get('notes').trim(),
+      attachments:      form.getAll('attachments').filter((f) => f.size > 0),
     })
   }
 
   return (
     <div className="workspace-page">
       <div className="page-heading">
-        <span className="eyebrow">{caseItem ? 'UPDATE YOUR MATTER' : 'A NEW MATTER'}</span>
-        <h2>{caseItem ? 'Edit case' : 'Create a case'}<span>.</span></h2>
-        <p>Add the key details and we’ll remind you when the hearing is due.</p>
+        <span className="eyebrow">{isEditing ? 'UPDATE YOUR MATTER' : 'A NEW MATTER'}</span>
+        <h2>{isEditing ? 'Edit case' : 'Create a case'}<span>.</span></h2>
+        <p>Add the key details and we'll remind you when the hearing is due.</p>
       </div>
+
       <form className="workspace-form content-card" onSubmit={handleSubmit}>
+        {/* Case name */}
         <label className="workspace-field">
           <span>Case name</span>
-          <input autoComplete="off" defaultValue={caseItem?.case_name || ''} maxLength={160} name="case-name" placeholder="e.g. Patel v. Northwind" required />
+          <input
+            autoComplete="off"
+            defaultValue={caseItem?.case_name || ''}
+            maxLength={160}
+            name="case-name"
+            placeholder="e.g. Patel v. Northwind"
+            required
+          />
         </label>
+
         <div className="form-field-row">
+          {/* Case number */}
           <label className="workspace-field">
             <span>Case number <small>Optional</small></span>
-            <input autoComplete="off" defaultValue={caseItem?.case_number || ''} maxLength={80} name="case-number" placeholder="e.g. 2026-CV-00123" />
+            <input
+              autoComplete="off"
+              defaultValue={caseItem?.case_number || ''}
+              maxLength={80}
+              name="case-number"
+              placeholder="e.g. 2026-CV-00123"
+            />
           </label>
+          {/* Case type */}
           <label className="workspace-field">
             <span>Case type</span>
             <select defaultValue={caseItem?.case_type || 'other'} name="case-type" required>
@@ -72,16 +100,20 @@ export default function CreateCasePage({
             </select>
           </label>
         </div>
+
+        {/* Client name */}
         <label className="workspace-field">
           <span>Client name</span>
           <select
             defaultValue={useCustomClient ? '__custom__' : caseItem?.client_name || ''}
             name="client-choice"
-            onChange={(event) => setUseCustomClient(event.target.value === '__custom__')}
+            onChange={(e) => setUseCustomClient(e.target.value === '__custom__')}
             required
           >
             <option disabled value="">Choose a client</option>
-            {clients.map((client) => <option key={client.id} value={client.name}>{client.name}</option>)}
+            {clients.map((c) => (
+              <option key={c.id} value={c.name}>{c.name}</option>
+            ))}
             <option value="__custom__">Enter a client name</option>
           </select>
           {useCustomClient && (
@@ -95,11 +127,20 @@ export default function CreateCasePage({
             />
           )}
         </label>
+
         <div className="form-field-row">
+          {/* Court name */}
           <label className="workspace-field">
             <span>Court name <small>Optional</small></span>
-            <input autoComplete="off" defaultValue={caseItem?.court_name || ''} maxLength={160} name="court-name" placeholder="e.g. District Court" />
+            <input
+              autoComplete="off"
+              defaultValue={caseItem?.court_name || ''}
+              maxLength={160}
+              name="court-name"
+              placeholder="e.g. District Court"
+            />
           </label>
+          {/* Case status */}
           <label className="workspace-field">
             <span>Case status</span>
             <select defaultValue={caseItem?.status || 'active'} name="status" required>
@@ -109,46 +150,79 @@ export default function CreateCasePage({
             </select>
           </label>
         </div>
+
+        {/* Hearing date/time — timezone-safe */}
         <div className="form-field-row">
           <label className="workspace-field">
             <span>Hearing date &amp; time</span>
-            <input defaultValue={localDateTime(caseItem?.hearing_at)} name="hearing-at" type="datetime-local" required />
-            <small>We’ll use your local time and convert it for your reminder.</small>
+            {/*
+              utcToLocalInput converts the stored UTC value to a
+              datetime-local string in the browser's local wall-clock time.
+              On submit, localInputToISO sends it back with the UTC offset.
+            */}
+            <input
+              defaultValue={utcToLocalInput(caseItem?.hearing_at)}
+              name="hearing-at"
+              type="datetime-local"
+              required
+            />
+            <small>
+              Entered in your local time ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
+              The backend stores it in UTC and converts it for reminders.
+            </small>
           </label>
         </div>
+
+        {/* Notes */}
         <label className="workspace-field">
           <span>Notes <small>Optional</small></span>
-          <textarea defaultValue={caseItem?.notes || ''} maxLength={4000} name="notes" placeholder="Add a note about this matter…" rows={4} />
+          <textarea
+            defaultValue={caseItem?.notes || ''}
+            maxLength={4000}
+            name="notes"
+            placeholder="Add a note about this matter…"
+            rows={4}
+          />
         </label>
+
+        {/* Existing attachments */}
         {caseItem?.attachments?.length > 0 && (
           <div className="workspace-field">
-            <span>Attached images</span>
+            <span>Attached files</span>
             <div className="attached-image-list">
-              {caseItem.attachments.map((attachment) => (
+              {caseItem.attachments.map((att) => (
                 <a
-                  href={`/api/cases/${caseItem.id}/attachments/${attachment.id}`}
-                  key={attachment.id}
+                  href={`/api/cases/${caseItem.id}/attachments/${att.id}`}
+                  key={att.id}
                   rel="noreferrer"
                   target="_blank"
                 >
-                  {attachment.filename}
+                  {att.filename}
                 </a>
               ))}
             </div>
           </div>
         )}
+
+        {/* New file upload — images and documents */}
         <label className="workspace-field">
-          <span>{caseItem ? 'Attach more images' : 'Attach images'} <small>Optional</small></span>
-          <input accept="image/*" multiple name="attachments" type="file" />
-          <small>Image formats supported. Files stream to MongoDB GridFS; total upload size depends on available server and database storage.</small>
+          <span>{isEditing ? 'Attach more files' : 'Attach files'} <small>Optional</small></span>
+          <input accept="image/*,.pdf,.docx" multiple name="attachments" type="file" />
+          <small>
+            Supported: JPG, PNG, WEBP, PDF, DOCX.
+            Images up to 10 MB, documents up to 25 MB.
+          </small>
         </label>
+
         <div className="form-actions">
           <button className="secondary-button" onClick={onCancel} type="button">Cancel</button>
           <button className="primary-button compact-button" disabled={busy} type="submit">
-            <span>{busy ? 'Saving case…' : caseItem ? 'Save changes' : 'Save case & reminder'}</span><span aria-hidden="true">↗</span>
+            <span>{busy ? 'Saving case…' : isEditing ? 'Save changes' : 'Save case & reminder'}</span>
+            <span aria-hidden="true">↗</span>
           </button>
         </div>
       </form>
+
       <p className="privacy-note">Case details are private to your account.</p>
     </div>
   )

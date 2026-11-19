@@ -3,24 +3,21 @@ import AuthContext from './authContextValue.js'
 import { authRequest } from './authApi.js'
 
 export function AuthProvider({ children }) {
-  const [page, setPage] = useState('login')
   const [user, setUser] = useState(null)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [isCheckingSession, setIsCheckingSession] = useState(true)
 
+  // On mount: restore session from the existing access cookie
   useEffect(() => {
     let mounted = true
-
     async function restoreSession() {
       try {
         const restoredUser = await authRequest('/api/auth/me')
-        if (mounted) {
-          setUser(restoredUser)
-          setPage('dashboard')
-        }
+        if (mounted) setUser(restoredUser)
       } catch (sessionError) {
+        // 401 is expected when not logged in — silence it
         if (mounted && sessionError.status !== 401) {
           setError(sessionError.message)
         }
@@ -28,11 +25,8 @@ export function AuthProvider({ children }) {
         if (mounted) setIsCheckingSession(false)
       }
     }
-
     restoreSession()
-    return () => {
-      mounted = false
-    }
+    return () => { mounted = false }
   }, [])
 
   const login = useCallback(async ({ email, password }) => {
@@ -45,7 +39,6 @@ export function AuthProvider({ children }) {
         body: JSON.stringify({ email, password }),
       })
       setUser(authenticatedUser)
-      setPage('dashboard')
     } catch (loginError) {
       setError(loginError.message)
     } finally {
@@ -58,13 +51,11 @@ export function AuthProvider({ children }) {
     setError('')
     setNotice('')
     try {
-      const createdUser = await authRequest('/api/auth/signup', {
+      await authRequest('/api/auth/signup', {
         method: 'POST',
         body: JSON.stringify({ name, email, password }),
       })
-      setUser(createdUser)
       setNotice('Your account is ready. Sign in to continue.')
-      setPage('login')
     } catch (signupError) {
       setError(signupError.message)
     } finally {
@@ -77,53 +68,32 @@ export function AuthProvider({ children }) {
     setError('')
     try {
       await authRequest('/api/auth/logout', { method: 'POST' })
+    } catch {
+      // Even on failure we clear local state so the user can re-authenticate
+    } finally {
       setUser(null)
       setNotice('')
-      setPage('login')
-    } catch (logoutError) {
-      setError(logoutError.message)
-    } finally {
       setBusy(false)
     }
   }, [])
 
-  const showLogin = useCallback(() => {
+  const clearMessages = useCallback(() => {
     setError('')
     setNotice('')
-    setPage('login')
-  }, [])
-
-  const showSignup = useCallback(() => {
-    setError('')
-    setNotice('')
-    setPage('signup')
   }, [])
 
   const value = useMemo(() => ({
-    page,
     user,
     notice,
     error,
     busy,
     isCheckingSession,
+    isAuthenticated: Boolean(user),
     login,
     signup,
     logout,
-    showLogin,
-    showSignup,
-  }), [
-    page,
-    user,
-    notice,
-    error,
-    busy,
-    isCheckingSession,
-    login,
-    signup,
-    logout,
-    showLogin,
-    showSignup,
-  ])
+    clearMessages,
+  }), [user, notice, error, busy, isCheckingSession, login, signup, logout, clearMessages])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

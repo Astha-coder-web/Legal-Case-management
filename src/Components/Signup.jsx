@@ -1,9 +1,24 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../Auth/useAuth.js'
 
 function Signup() {
-  const [error, setError] = useState('')
-  const { signup, showLogin, error: requestError, busy } = useAuth()
+  const [localError, setLocalError] = useState('')
+  const { signup, clearMessages, error: requestError, notice, busy } = useAuth()
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    document.title = 'Create account | LegalSmart'
+    clearMessages()
+  }, [clearMessages])
+
+  // After successful signup the backend returns a notice; redirect to login
+  useEffect(() => {
+    if (notice) {
+      const timer = setTimeout(() => navigate('/login', { replace: true }), 1200)
+      return () => clearTimeout(timer)
+    }
+  }, [notice, navigate])
 
   function handleSubmit(event) {
     event.preventDefault()
@@ -12,11 +27,11 @@ function Signup() {
     const confirmPassword = formData.get('confirm-password')
 
     if (password !== confirmPassword) {
-      setError('Those passwords do not match. Please try again.')
+      setLocalError('Those passwords do not match. Please try again.')
       return
     }
 
-    setError('')
+    setLocalError('')
     signup({
       name: formData.get('full-name').trim(),
       email: formData.get('email').trim(),
@@ -30,8 +45,10 @@ function Signup() {
       <h2 className="form-title">Create your<br />account<span>.</span></h2>
       <p className="form-intro">Set up your LegalSmart workspace in just a moment.</p>
 
-      {error && <p className="form-error" role="alert">{error}</p>}
-      {requestError && <p className="form-error" role="alert">{requestError}</p>}
+      {notice && <p className="form-notice" role="status">{notice}</p>}
+      {(localError || requestError) && (
+        <p className="form-error" role="alert">{localError || requestError}</p>
+      )}
 
       <form className="auth-form signup-form" onSubmit={handleSubmit}>
         <label className="field-label" htmlFor="signup-name">Full name</label>
@@ -81,12 +98,16 @@ function Signup() {
         />
 
         <button className="primary-button" type="submit" disabled={busy}>
-          <span>{busy ? 'Creating account…' : 'Create your account'}</span><span aria-hidden="true">↗</span>
+          <span>{busy ? 'Creating account…' : 'Create your account'}</span>
+          <span aria-hidden="true">↗</span>
         </button>
       </form>
 
       <p className="form-switch">
-        Already have an account? <button className="text-button switch-link" onClick={showLogin}>Sign in <span aria-hidden="true">→</span></button>
+        Already have an account?{' '}
+        <Link className="text-button switch-link" to="/login">
+          Sign in <span aria-hidden="true">→</span>
+        </Link>
       </p>
       <p className="demo-note">Your password is securely hashed before it is stored.</p>
     </div>

@@ -1,5 +1,10 @@
 import { useState } from 'react'
 
+// ---------------------------------------------------------------------------
+// Date helpers
+// ---------------------------------------------------------------------------
+
+/** "YYYY-MM-DD" key from a Date object using LOCAL wall-clock date. */
 function dateKey(date) {
   return [
     date.getFullYear(),
@@ -8,8 +13,21 @@ function dateKey(date) {
   ].join('-')
 }
 
+/**
+ * Convert a UTC ISO string from the server to a local date key.
+ *
+ * Fix: previously `new Date(isoString)` was used directly in dateKey(), which
+ * works correctly — JS Date always parses ISO strings as UTC and getFullYear()
+ * etc. return LOCAL values.  Keeping explicit for clarity.
+ */
+function utcISOToLocalDateKey(isoString) {
+  return dateKey(new Date(isoString))
+}
+
 function formatDate(value, options = { dateStyle: 'medium' }) {
-  return new Intl.DateTimeFormat(undefined, options).format(new Date(value))
+  return new Intl.DateTimeFormat(undefined, options).format(
+    value instanceof Date ? value : new Date(value),
+  )
 }
 
 function caseColor(item, hearingDay, today) {
@@ -25,56 +43,46 @@ function statusLabel(item, hearingDay, today) {
   return color === 'pending' ? 'Pending' : 'Active'
 }
 
-export default function DashboardHome({
-  cases,
-  clients,
-  payments,
-  onNavigate,
-  onEditCase,
-}) {
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
+
+export default function DashboardHome({ cases, clients, payments, onNavigate, onEditCase }) {
   const [now] = useState(() => new Date())
   const [displayedMonth, setDisplayedMonth] = useState(
     () => new Date(now.getFullYear(), now.getMonth(), 1),
   )
   const [selectedDate, setSelectedDate] = useState('')
   const [selectedCase, setSelectedCase] = useState(null)
+
   const today = dateKey(now)
-  const monthStart = new Date(
-    displayedMonth.getFullYear(),
-    displayedMonth.getMonth(),
-    1,
-  )
-  const gridStart = new Date(
+
+  // Build the 42-cell calendar grid
+  const monthStart = new Date(displayedMonth.getFullYear(), displayedMonth.getMonth(), 1)
+  const gridStart  = new Date(
     monthStart.getFullYear(),
     monthStart.getMonth(),
     1 - monthStart.getDay(),
   )
-  const calendarDays = Array.from({ length: 42 }, (_, index) => {
-    const date = new Date(
-      gridStart.getFullYear(),
-      gridStart.getMonth(),
-      gridStart.getDate() + index,
-    )
-    return {
-      date,
-      key: dateKey(date),
-      inMonth: date.getMonth() === displayedMonth.getMonth(),
-    }
+  const calendarDays = Array.from({ length: 42 }, (_, i) => {
+    const date = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i)
+    return { date, key: dateKey(date), inMonth: date.getMonth() === displayedMonth.getMonth() }
   })
-  const casesByDate = cases.reduce((groupedCases, item) => {
-    const key = dateKey(new Date(item.hearing_at))
-    groupedCases[key] = [...(groupedCases[key] || []), item]
-    return groupedCases
+
+  // Group cases by their LOCAL hearing date
+  const casesByDate = cases.reduce((acc, item) => {
+    const key = utcISOToLocalDateKey(item.hearing_at)
+    acc[key] = [...(acc[key] || []), item]
+    return acc
   }, {})
+
   const selectedDateCases = casesByDate[selectedDate] || []
   const pendingCents = payments
-    .filter((payment) => payment.status === 'pending')
-    .reduce((total, payment) => total + payment.amount_cents, 0)
+    .filter((p) => p.status === 'pending')
+    .reduce((sum, p) => sum + p.amount_cents, 0)
 
   function moveMonth(offset) {
-    setDisplayedMonth(
-      (month) => new Date(month.getFullYear(), month.getMonth() + offset, 1),
-    )
+    setDisplayedMonth((m) => new Date(m.getFullYear(), m.getMonth() + offset, 1))
     setSelectedDate('')
   }
 
@@ -86,21 +94,19 @@ export default function DashboardHome({
 
   return (
     <div className="workspace-page overview-page">
+      {/* Header */}
       <div className="page-intro">
         <div className="page-intro-copy">
           <span className="eyebrow">YOUR MATTERS</span>
           <h2>Case calendar</h2>
-          <p>Hearings and case dates at a glance. Select a date or case to view its details.</p>
+          <p>Hearings and case dates at a glance. Select a date or case to view details.</p>
         </div>
-        <button
-          className="primary-button compact-button"
-          onClick={() => onNavigate('create-case')}
-          type="button"
-        >
+        <button className="primary-button compact-button" onClick={() => onNavigate('create-case')} type="button">
           <span>New case</span><span aria-hidden="true">+</span>
         </button>
       </div>
 
+      {/* Calendar */}
       <section aria-label="Case calendar" className="content-card case-calendar">
         <div className="calendar-toolbar">
           <div>
@@ -109,10 +115,7 @@ export default function DashboardHome({
           </div>
           <div className="calendar-navigation">
             <button aria-label="Previous month" onClick={() => moveMonth(-1)} type="button">‹</button>
-            <button onClick={() => {
-              setDisplayedMonth(new Date(now.getFullYear(), now.getMonth(), 1))
-              setSelectedDate('')
-            }} type="button">Today</button>
+            <button onClick={() => { setDisplayedMonth(new Date(now.getFullYear(), now.getMonth(), 1)); setSelectedDate('') }} type="button">Today</button>
             <button aria-label="Next month" onClick={() => moveMonth(1)} type="button">›</button>
           </div>
         </div>
@@ -126,15 +129,20 @@ export default function DashboardHome({
 
         <div className="calendar-grid-scroll">
           <div className="calendar-grid" role="grid" aria-label={formatDate(displayedMonth, { month: 'long', year: 'numeric' })}>
-            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-              <div className="calendar-weekday" key={day} role="columnheader">{day}</div>
+            {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+              <div className="calendar-weekday" key={d} role="columnheader">{d}</div>
             ))}
             {calendarDays.map(({ date, key, inMonth }) => {
               const dayCases = casesByDate[key] || []
               return (
                 <div
                   aria-selected={selectedDate === key}
-                  className={`calendar-day${inMonth ? '' : ' is-outside'}${key === today ? ' is-today' : ''}${selectedDate === key ? ' is-selected' : ''}`}
+                  className={[
+                    'calendar-day',
+                    !inMonth && 'is-outside',
+                    key === today && 'is-today',
+                    selectedDate === key && 'is-selected',
+                  ].filter(Boolean).join(' ')}
                   key={key}
                   role="gridcell"
                 >
@@ -172,19 +180,15 @@ export default function DashboardHome({
             })}
           </div>
         </div>
+
         {selectedDate && selectedDateCases.length > 1 && (
           <div className="selected-day-cases">
             <div>
               <span className="eyebrow">CASES ON THIS DATE</span>
-              <h4>{formatDate(`${selectedDate}T12:00:00`)}</h4>
+              <h4>{formatDate(new Date(`${selectedDate}T12:00:00`))}</h4>
             </div>
             {selectedDateCases.map((item) => (
-              <button
-                className="selected-day-case"
-                key={item.id}
-                onClick={() => setSelectedCase(item)}
-                type="button"
-              >
+              <button className="selected-day-case" key={item.id} onClick={() => setSelectedCase(item)} type="button">
                 <span className={`calendar-dot calendar-dot-${caseColor(item, selectedDate, today)}`} />
                 <span>{item.case_number ? `${item.case_number} · ` : ''}{item.case_name}</span>
                 <span>{formatDate(item.hearing_at, { timeStyle: 'short' })}</span>
@@ -193,10 +197,13 @@ export default function DashboardHome({
           </div>
         )}
         {selectedDate && selectedDateCases.length === 0 && (
-          <p className="calendar-no-cases">{formatDate(`${selectedDate}T12:00:00`)} · No cases scheduled.</p>
+          <p className="calendar-no-cases">
+            {formatDate(new Date(`${selectedDate}T12:00:00`))} · No cases scheduled.
+          </p>
         )}
       </section>
 
+      {/* Stats */}
       <div className="overview-stats">
         <article className="stat-card">
           <span className="stat-label">ALL MATTERS</span>
@@ -210,22 +217,25 @@ export default function DashboardHome({
         </article>
         <article className="stat-card">
           <span className="stat-label">PENDING PAYMENTS</span>
-          <strong>{new Intl.NumberFormat(undefined, {
-            style: 'currency',
-            currency: 'USD',
-            maximumFractionDigits: 0,
-          }).format(pendingCents / 100)}</strong>
+          <strong>
+            {new Intl.NumberFormat(undefined, {
+              style: 'currency',
+              currency: 'USD',
+              maximumFractionDigits: 0,
+            }).format(pendingCents / 100)}
+          </strong>
           <button type="button" onClick={() => onNavigate('payments')}>Open ledger <span aria-hidden="true">→</span></button>
         </article>
       </div>
 
+      {/* Case detail dialog */}
       {selectedCase && (
         <div className="case-dialog-backdrop" onClick={() => setSelectedCase(null)}>
           <section
             aria-labelledby="case-dialog-title"
             aria-modal="true"
             className="case-dialog content-card"
-            onClick={(event) => event.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
             role="dialog"
           >
             <div className="case-dialog-header">
@@ -238,28 +248,36 @@ export default function DashboardHome({
             <dl className="case-detail-grid">
               {selectedCase.case_number && <div><dt>Case number</dt><dd>{selectedCase.case_number}</dd></div>}
               <div><dt>Client</dt><dd>{selectedCase.client_name}</dd></div>
-              <div><dt>Case type</dt><dd>{selectedCase.case_type || 'Other'}</dd></div>
-              <div><dt>Status</dt><dd>{statusLabel(selectedCase, dateKey(new Date(selectedCase.hearing_at)), today)}</dd></div>
+              <div><dt>Case type</dt><dd style={{ textTransform: 'capitalize' }}>{selectedCase.case_type || 'Other'}</dd></div>
+              <div><dt>Status</dt><dd style={{ textTransform: 'capitalize' }}>{statusLabel(selectedCase, utcISOToLocalDateKey(selectedCase.hearing_at), today)}</dd></div>
               {selectedCase.court_name && <div><dt>Court</dt><dd>{selectedCase.court_name}</dd></div>}
-              <div><dt>Hearing</dt><dd>{formatDate(selectedCase.hearing_at, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
-              {selectedCase.notes && <div className="case-detail-notes"><dt>Notes</dt><dd>{selectedCase.notes}</dd></div>}
+              <div>
+                <dt>Hearing</dt>
+                <dd>{formatDate(selectedCase.hearing_at, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
+              </div>
+              {selectedCase.notes && (
+                <div className="case-detail-notes"><dt>Notes</dt><dd>{selectedCase.notes}</dd></div>
+              )}
             </dl>
             {selectedCase.attachments?.length > 0 && (
               <div className="case-detail-attachments">
                 <strong>Attachments</strong>
-                {selectedCase.attachments.map((attachment) => (
-                  <a href={`/api/cases/${selectedCase.id}/attachments/${attachment.id}`} key={attachment.id} rel="noreferrer" target="_blank">
-                    {attachment.filename}
+                {selectedCase.attachments.map((att) => (
+                  <a href={`/api/cases/${selectedCase.id}/attachments/${att.id}`} key={att.id} rel="noreferrer" target="_blank">
+                    {att.filename}
                   </a>
                 ))}
               </div>
             )}
             <div className="form-actions">
               <button className="secondary-button" onClick={() => setSelectedCase(null)} type="button">Close</button>
-              <button className="primary-button compact-button" onClick={() => {
-                setSelectedCase(null)
-                onEditCase(selectedCase)
-              }} type="button">Edit case</button>
+              <button
+                className="primary-button compact-button"
+                onClick={() => { setSelectedCase(null); onEditCase(selectedCase) }}
+                type="button"
+              >
+                Edit case
+              </button>
             </div>
           </section>
         </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './Auth/useAuth.js'
 import Login from './Components/Login.jsx'
 import Signup from './Components/Signup.jsx'
@@ -6,8 +7,10 @@ import ThemeToggle from './Components/ThemeToggle.jsx'
 import Dashboard from './Components/Dashboard/Dashboard.jsx'
 import './App.css'
 
-function App() {
-  const { page, isCheckingSession } = useAuth()
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+function useTheme() {
   const [theme, setTheme] = useState(() => {
     try {
       return window.localStorage.getItem('legalsmart-theme') === 'dark' ? 'dark' : 'light'
@@ -16,36 +19,49 @@ function App() {
     }
   })
 
-  function toggleTheme() {
-    setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark')
-  }
-
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     document.documentElement.style.colorScheme = theme
     try {
       window.localStorage.setItem('legalsmart-theme', theme)
     } catch {
-      // The selected theme still applies for this session when storage is unavailable.
+      // Theme still applies for this session
     }
   }, [theme])
 
-  useEffect(() => {
-    document.title = page === 'dashboard'
-      ? 'Dashboard | LegalSmart'
-      : page === 'signup'
-        ? 'Create account | LegalSmart'
-        : 'Sign in | LegalSmart'
-  }, [page])
+  const toggle = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+  return [theme, toggle]
+}
 
+// ---------------------------------------------------------------------------
+// Route guards
+// ---------------------------------------------------------------------------
+function RequireAuth({ children }) {
+  const { isAuthenticated, isCheckingSession } = useAuth()
   if (isCheckingSession) {
     return <main className="session-loading" aria-live="polite">Checking your secure session…</main>
   }
-
-  if (page === 'dashboard') {
-    return <Dashboard onToggleTheme={toggleTheme} theme={theme} />
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />
   }
+  return children
+}
 
+function RequireGuest({ children }) {
+  const { isAuthenticated, isCheckingSession } = useAuth()
+  if (isCheckingSession) {
+    return <main className="session-loading" aria-live="polite">Checking your secure session…</main>
+  }
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />
+  }
+  return children
+}
+
+// ---------------------------------------------------------------------------
+// Auth page shell — wraps Login and Signup with the visual left panel
+// ---------------------------------------------------------------------------
+function AuthShell({ theme, toggleTheme, children }) {
   return (
     <main className="auth-page">
       <aside className="auth-visual" aria-label="LegalSmart introduction">
@@ -68,20 +84,79 @@ function App() {
           <span>01 — 03</span>
         </div>
       </aside>
-
       <section className="auth-panel">
         <div className="auth-panel-top">
           <span>WELCOME TO LEGALSMART</span>
           <span className="panel-dot" aria-hidden="true"></span>
           <ThemeToggle onToggle={toggleTheme} theme={theme} />
         </div>
-        {page === 'signup' ? <Signup /> : <Login />}
+        {children}
         <footer className="auth-footer">
           <span>© 2025 LEGALSMART</span>
           <span>MADE FOR PEACE OF MIND</span>
         </footer>
       </section>
     </main>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// App root
+// ---------------------------------------------------------------------------
+function App() {
+  const [theme, toggleTheme] = useTheme()
+  const { isAuthenticated, isCheckingSession } = useAuth()
+
+  if (isCheckingSession) {
+    return <main className="session-loading" aria-live="polite">Checking your secure session…</main>
+  }
+
+  return (
+    <Routes>
+      {/* Login */}
+      <Route
+        path="/login"
+        element={
+          <RequireGuest>
+            <AuthShell theme={theme} toggleTheme={toggleTheme}>
+              <Login />
+            </AuthShell>
+          </RequireGuest>
+        }
+      />
+
+      {/* Register */}
+      <Route
+        path="/register"
+        element={
+          <RequireGuest>
+            <AuthShell theme={theme} toggleTheme={toggleTheme}>
+              <Signup />
+            </AuthShell>
+          </RequireGuest>
+        }
+      />
+
+      {/* Dashboard — all sub-routes handled inside Dashboard */}
+      <Route
+        path="/dashboard/*"
+        element={
+          <RequireAuth>
+            <Dashboard theme={theme} onToggleTheme={toggleTheme} />
+          </RequireAuth>
+        }
+      />
+
+      {/* Root and anything else → redirect based on auth state */}
+      <Route
+        path="*"
+        element={
+          isAuthenticated
+            ? <Navigate to="/dashboard" replace />
+            : <Navigate to="/login" replace />
+        }
+      />
+    </Routes>
   )
 }
 
