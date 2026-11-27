@@ -1,23 +1,28 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './Auth/useAuth.js'
+import { authRequest } from './Auth/authApi.js'
 import Login from './Components/Login.jsx'
 import Signup from './Components/Signup.jsx'
 import ThemeToggle from './Components/ThemeToggle.jsx'
 import Dashboard from './Components/Dashboard/Dashboard.jsx'
+import PublicPaymentPage from './Components/PublicPaymentPage.jsx'
 import './App.css'
 
-// ---------------------------------------------------------------------------
-// Theme
-// ---------------------------------------------------------------------------
-function useTheme() {
+function App() {
+  const { page, isCheckingSession } = useAuth()
   const [theme, setTheme] = useState(() => {
     try {
-      return window.localStorage.getItem('legalsmart-theme') === 'dark' ? 'dark' : 'light'
+      const stored = window.localStorage.getItem('legalsmart-theme')
+      return ['light', 'dark', 'system'].includes(stored) ? stored : 'system'
     } catch {
-      return 'light'
+      return 'system'
     }
   })
+
+  function toggleTheme() {
+    setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark')
+  }
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -25,43 +30,85 @@ function useTheme() {
     try {
       window.localStorage.setItem('legalsmart-theme', theme)
     } catch {
-      // Theme still applies for this session
+      // The selected theme still applies for this session when storage is unavailable.
     }
   }, [theme])
 
-  const toggle = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
-  return [theme, toggle]
-}
+  useEffect(() => {
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!query) return undefined
+    const update = (event) => setSystemDark(event.matches)
+    query.addEventListener?.('change', update)
+    return () => query.removeEventListener?.('change', update)
+  }, [])
 
-// ---------------------------------------------------------------------------
-// Route guards
-// ---------------------------------------------------------------------------
-function RequireAuth({ children }) {
-  const { isAuthenticated, isCheckingSession } = useAuth()
+  useEffect(() => {
+    let mounted = true
+    if (page !== 'dashboard' || !user?.email) return undefined
+    authRequest('/api/settings').then((loaded) => {
+      if (!mounted) return
+      setSettingsError('')
+      setSettings(loaded)
+      setSettingsOwner(user.email)
+      if (loaded.appearance_configured && loaded.appearance_preferences?.theme) {
+        applyThemeMode(loaded.appearance_preferences.theme, user.email)
+      } else {
+        let accountTheme = 'system'
+        try {
+          accountTheme = window.localStorage.getItem(`legalsmart-theme:${user.email.trim().toLowerCase()}`) || 'system'
+        } catch {
+          // System appearance remains the fallback when browser storage is unavailable.
+        }
+        applyThemeMode(accountTheme, user.email)
+      }
+    }).catch((loadError) => {
+      if (!mounted) return
+      setSettings(null)
+      setSettingsError(`Settings could not be loaded: ${loadError.message}`)
+      setSettingsOwner(user.email)
+      let accountTheme = 'system'
+      try {
+        accountTheme = window.localStorage.getItem(`legalsmart-theme:${user.email.trim().toLowerCase()}`) || 'system'
+      } catch {
+        // System appearance remains the fallback when browser storage is unavailable.
+      }
+      applyThemeMode(accountTheme, user.email)
+    })
+    return () => { mounted = false }
+  }, [page, user?.email, settingsReloadKey])
+
+  function updateSettings(updates) {
+    setSettings((current) => ({ ...(current || {}), ...updates }))
+    setSettingsError('')
+  }
+
+  function setAppearance(mode) {
+    applyThemeMode(mode, user?.email)
+  }
+
+  function retrySettings() {
+    setSettings(null)
+    setSettingsOwner('')
+    setSettingsError('')
+    setSettingsReloadKey((current) => current + 1)
+  }
+
+  useEffect(() => {
+    document.title = page === 'dashboard'
+      ? 'Dashboard | LegalSmart'
+      : page === 'signup'
+        ? 'Create account | LegalSmart'
+        : 'Sign in | LegalSmart'
+  }, [page])
+
   if (isCheckingSession) {
     return <main className="session-loading" aria-live="polite">Checking your secure session…</main>
   }
-  if (!isAuthenticated) {
-    return <Navigate to="/login" replace />
-  }
-  return children
-}
 
-function RequireGuest({ children }) {
-  const { isAuthenticated, isCheckingSession } = useAuth()
-  if (isCheckingSession) {
-    return <main className="session-loading" aria-live="polite">Checking your secure session…</main>
+  if (page === 'dashboard') {
+    return <Dashboard onToggleTheme={toggleTheme} theme={theme} />
   }
-  if (isAuthenticated) {
-    return <Navigate to="/dashboard" replace />
-  }
-  return children
-}
 
-// ---------------------------------------------------------------------------
-// Auth page shell — wraps Login and Signup with the visual left panel
-// ---------------------------------------------------------------------------
-function AuthShell({ theme, toggleTheme, children }) {
   return (
     <main className="auth-page">
       <aside className="auth-visual" aria-label="LegalSmart introduction">

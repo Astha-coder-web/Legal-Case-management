@@ -3,11 +3,17 @@ import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../Auth/useAuth.js'
 import { authRequest, fetchAllPages } from '../../Auth/authApi.js'
 import CasesPage from './CasesPage.jsx'
+import CasePaymentDialog from './CasePaymentDialog.jsx'
+import CaseUsageBanner from './CaseUsageBanner.jsx'
 import ClientsPage from './ClientsPage.jsx'
 import CreateCasePage from './CreateCasePage.jsx'
 import DashboardHome from './DashboardHome.jsx'
-import DictionaryPage from './DictionaryPage.jsx'
+import KnowledgeHubPage from './KnowledgeHubPage.jsx'
+import LegalDataReviewPage from './LegalDataReviewPage.jsx'
 import PaymentsPage from './PaymentsPage.jsx'
+import PdfTranslatorPage from './PdfTranslatorPage.jsx'
+import SettingsPage from './SettingsPage.jsx'
+import { formatUserDate } from './formatUserDate.js'
 import Sidebar from './Sidebar.jsx'
 import ThemeToggle from '../ThemeToggle.jsx'
 import './dashboard.css'
@@ -18,18 +24,28 @@ const pageTitles = {
   'create-case': 'Create a case',
   'edit-case': 'Edit case',
   cases: 'All cases',
-  payments: 'Payment ledger',
+  payments: 'Payments & billing',
   clients: 'All clients',
-  dictionary: 'Legal dictionary',
+  knowledge: 'Legal knowledge hub',
+  'legal-review': 'Legal data review',
+  'translate-pdf': 'Translate legal documents',
+  settings: 'Settings',
 }
 
 export default function Dashboard({ theme, onToggleTheme }) {
   const { user, error: authError, busy: authBusy, logout } = useAuth()
-  const navigate = useNavigate()
+  const [page, setPage] = useState('overview')
   const [cases, setCases] = useState([])
   const [editingCase, setEditingCase] = useState(null)
   const [clients, setClients] = useState([])
   const [payments, setPayments] = useState([])
+  const [invoices, setInvoices] = useState([])
+  const [transactions, setTransactions] = useState([])
+  const [expenses, setExpenses] = useState([])
+  const [paymentProviderStatus, setPaymentProviderStatus] = useState({})
+  const [caseBillingUsage, setCaseBillingUsage] = useState(null)
+  const [caseBillingHistory, setCaseBillingHistory] = useState([])
+  const [casePaymentRequest, setCasePaymentRequest] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -46,15 +62,20 @@ export default function Dashboard({ theme, onToggleTheme }) {
   }, [currentPage])
 
   const loadWorkspace = useCallback(async () => {
-    // Load all pages for each collection
     const [loadedCases, loadedClients, loadedPayments] = await Promise.all([
-      fetchAllPages('/api/cases'),
-      fetchAllPages('/api/clients'),
-      fetchAllPages('/api/payments'),
+      authRequest('/api/cases'),
+      authRequest('/api/clients'),
+      authRequest('/api/payments'),
     ])
     setCases(loadedCases)
     setClients(loadedClients)
     setPayments(loadedPayments)
+    setInvoices(loadedInvoices)
+    setTransactions(loadedTransactions)
+    setExpenses(loadedExpenses)
+    setPaymentProviderStatus(providerStatus)
+    setCaseBillingUsage(billingUsage)
+    setCaseBillingHistory(billingHistory)
   }, [])
 
   useEffect(() => {
@@ -75,6 +96,9 @@ export default function Dashboard({ theme, onToggleTheme }) {
   // Reminder polling
   useEffect(() => {
     let mounted = true
+    if (!settingsLoaded || !settings || settings.notification_preferences?.hearing_reminders_in_app === false) {
+      return () => { mounted = false }
+    }
     async function checkReminders() {
       try {
         const reminders = await authRequest('/api/reminders/pending')
@@ -83,10 +107,10 @@ export default function Dashboard({ theme, onToggleTheme }) {
           if (!mounted || handledReminders.current.has(reminder.id)) continue
           handledReminders.current.add(reminder.id)
           const title = `Hearing reminder: ${reminder.case_name}`
-          const time = new Intl.DateTimeFormat(undefined, {
+          const time = formatUserDate(reminder.hearing_at, settings?.language_preferences, {
             dateStyle: 'medium',
             timeStyle: 'short',
-          }).format(new Date(reminder.hearing_at))
+          })
           const message = `${reminder.client_name} · ${time}`
           setReminderMessage(`${title} — ${message}`)
           if ('Notification' in window && Notification.permission === 'granted') {
@@ -108,9 +132,13 @@ export default function Dashboard({ theme, onToggleTheme }) {
       mounted = false
       window.clearInterval(interval)
     }
-  }, [])
+  }, [settingsLoaded, settings])
 
   async function enableNotifications() {
+    if (settings?.notification_preferences?.hearing_reminders_in_app === false) {
+      setPage('settings')
+      return
+    }
     if (!('Notification' in window)) {
       setNotificationPermission('unsupported')
       return
@@ -146,14 +174,27 @@ export default function Dashboard({ theme, onToggleTheme }) {
     setSaving(true)
     setError('')
     setNotice('')
-    const { attachments, ...caseFields } = data
+    const { attachments = [], creation_idempotency_key, ...caseFields } = data
     let savedCase
     try {
       savedCase = await authRequest(
         editingCase ? `/api/cases/${editingCase.id}` : '/api/cases',
-        { method: editingCase ? 'PUT' : 'POST', body: JSON.stringify(caseFields) },
+        {
+          method: editingCase ? 'PUT' : 'POST',
+          body: JSON.stringify(caseFields),
+        },
       )
     } catch (saveError) {
+      const paymentRequired = saveError.status === 402 && saveError.payload?.detail?.code === 'CASE_PAYMENT_REQUIRED'
+      if (paymentRequired) {
+        setCasePaymentRequest({
+          id: saveError.payload.detail.pending_case_request_id,
+          case_name: caseFields.case_name,
+          attachments,
+        })
+        setSaving(false)
+        return
+      }
       setError(saveError.message)
       setSaving(false)
       return
@@ -179,6 +220,31 @@ export default function Dashboard({ theme, onToggleTheme }) {
       setError(`Case details saved, but the file upload failed: ${saveError.message}`)
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function completePaidCase(savedCase) {
+    let attachmentError = ''
+    if (casePaymentRequest?.attachments?.length) {
+      try {
+        const formData = new FormData()
+        casePaymentRequest.attachments.forEach((file) => formData.append('files', file))
+        await authRequest(`/api/cases/${savedCase.id}/attachments`, {
+          method: 'POST',
+          body: formData,
+        })
+      } catch (uploadError) {
+        attachmentError = ` The case is saved, but image upload failed: ${uploadError.message}`
+      }
+    }
+    try {
+      await loadWorkspace()
+      setNotice(`Payment verified and case saved.${attachmentError}`)
+      setError('')
+      setEditingCase(null)
+      setPage('cases')
+    } catch (reloadError) {
+      setError(`The case was saved, but workspace refresh failed: ${reloadError.message}${attachmentError}`)
     }
   }
 
@@ -240,65 +306,59 @@ export default function Dashboard({ theme, onToggleTheme }) {
     if (await saveRecord('/api/payments', data, 'Payment record saved.')) onSaved?.()
   }
 
-  async function updatePayment(paymentId, data, onSaved) {
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      await authRequest(`/api/payments/${paymentId}`, {
-        method: 'PUT',
-        body: JSON.stringify(data),
-      })
-      await loadWorkspace()
-      setNotice('Payment record updated.')
-      onSaved?.()
-      return true
-    } catch (saveError) {
-      setError(saveError.message)
-      return false
-    } finally {
-      setSaving(false)
+  function renderPage() {
+    if (loading) {
+      return <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
     }
-  }
-
-  async function deletePayment(paymentId) {
-    if (!window.confirm('Remove this payment record?')) return
-    setError('')
-    setNotice('')
-    try {
-      await authRequest(`/api/payments/${paymentId}`, { method: 'DELETE' })
-      await loadWorkspace()
-      setNotice('Payment record voided.')
-    } catch (err) {
-      setError(err.message)
+    switch (page) {
+      case 'create-case':
+        return (
+          <CreateCasePage
+            busy={saving}
+            caseItem={editingCase}
+            clients={clients}
+            onCancel={() => {
+              setEditingCase(null)
+              setPage('overview')
+            }}
+            onSave={saveCase}
+          />
+        )
+      case 'cases':
+        return (
+          <CasesPage
+            cases={cases}
+            onCreate={() => {
+              setEditingCase(null)
+              setPage('create-case')
+            }}
+            onDelete={deleteCase}
+            onEdit={(item) => {
+              setEditingCase(item)
+              setPage('create-case')
+            }}
+          />
+        )
+      case 'payments':
+        return <PaymentsPage busy={saving} onSave={savePayment} payments={payments} />
+      case 'clients':
+        return <ClientsPage busy={saving} clients={clients} onSave={saveClient} />
+      case 'dictionary':
+        return <DictionaryPage />
+      default:
+        return (
+          <DashboardHome
+            cases={cases}
+            clients={clients}
+            onEditCase={(item) => {
+              setEditingCase(item)
+              setPage('create-case')
+            }}
+            onNavigate={setPage}
+            payments={payments}
+          />
+        )
     }
-  }
-
-  // Determine active sidebar page from current route
-  function handleNavigate(page) {
-    setCurrentPage(page)
-    navigate(`/dashboard/${page === 'overview' ? '' : page}`)
-  }
-
-  // Determine active page key from pathname
-  function getActivePage() {
-    const path = window.location.pathname
-    if (path.endsWith('/cases')) return 'cases'
-    if (path.endsWith('/create-case')) return 'create-case'
-    if (path.endsWith('/clients')) return 'clients'
-    if (path.endsWith('/payments')) return 'payments'
-    if (path.endsWith('/dictionary')) return 'dictionary'
-    return 'overview'
-  }
-
-  const activePage = getActivePage()
-
-  if (loading) {
-    return (
-      <main className="workspace-shell">
-        <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
-      </main>
-    )
   }
 
   return (
@@ -311,37 +371,28 @@ export default function Dashboard({ theme, onToggleTheme }) {
           <h1>Welcome, {user?.name || 'there'}</h1>
         </div>
         <div className="workspace-header-actions">
-          <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
+          <span className="header-page-label">{pageTitles[page]}</span>
           <ThemeToggle onToggle={onToggleTheme} theme={theme} />
           <button
-            className={`notification-button${notificationPermission === 'granted' ? ' notification-enabled' : ''}`}
-            disabled={notificationPermission === 'granted' || notificationPermission === 'unsupported'}
+            className={`notification-button${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
+            disabled={settingsLoaded && settings?.notification_preferences?.hearing_reminders_in_app !== false && (notificationPermission === 'granted' || notificationPermission === 'unsupported')}
             onClick={enableNotifications}
             type="button"
           >
-            <span aria-hidden="true">{notificationPermission === 'granted' ? '🔔' : '🔕'}</span>
+            <span aria-hidden="true">♧</span>
             {notificationPermission === 'granted' ? 'Reminders on' : 'Enable reminders'}
           </button>
-          <button
-            className="text-button dashboard-logout"
-            disabled={authBusy}
-            onClick={logout}
-            type="button"
-          >
+          <button className="text-button dashboard-logout" disabled={authBusy} onClick={logout} type="button">
             {authBusy ? 'Signing out…' : 'Sign out'}
           </button>
         </div>
       </header>
 
       <div className="workspace-layout">
-        <Sidebar onNavigate={handleNavigate} page={activePage} />
-        <section className="workspace-main" aria-label={pageTitles[activePage] || 'Dashboard'}>
-          {(error || authError) && (
-            <p className="workspace-alert workspace-error" role="alert">{authError || error}</p>
-          )}
-          {notice && (
-            <p className="workspace-alert workspace-success" role="status">{notice}</p>
-          )}
+        <Sidebar onNavigate={setPage} page={page} />
+        <section className="workspace-main" aria-label={pageTitles[page]}>
+          {error && <p className="workspace-alert workspace-error" role="alert">{authError || error}</p>}
+          {notice && <p className="workspace-alert workspace-success" role="status">{notice}</p>}
           {reminderMessage && (
             <div className="workspace-alert workspace-reminder" role="status">
               <span aria-hidden="true">✳</span>
@@ -349,71 +400,9 @@ export default function Dashboard({ theme, onToggleTheme }) {
               <button aria-label="Dismiss reminder" onClick={() => setReminderMessage('')} type="button">×</button>
             </div>
           )}
-
-          <Routes>
-            <Route index element={
-              <DashboardHome
-                cases={cases}
-                clients={clients}
-                payments={payments}
-                onEditCase={(item) => {
-                  setEditingCase(item)
-                  navigate('/dashboard/create-case')
-                }}
-                onNavigate={handleNavigate}
-              />
-            } />
-            <Route path="overview" element={<Navigate to="/dashboard" replace />} />
-            <Route path="create-case" element={
-              <CreateCasePage
-                busy={saving}
-                caseItem={editingCase}
-                clients={clients}
-                onCancel={() => {
-                  setEditingCase(null)
-                  navigate('/dashboard')
-                }}
-                onSave={saveCase}
-              />
-            } />
-            <Route path="cases" element={
-              <CasesPage
-                cases={cases}
-                onCreate={() => {
-                  setEditingCase(null)
-                  navigate('/dashboard/create-case')
-                }}
-                onDelete={deleteCase}
-                onEdit={(item) => {
-                  setEditingCase(item)
-                  navigate('/dashboard/create-case')
-                }}
-              />
-            } />
-            <Route path="payments" element={
-              <PaymentsPage
-                busy={saving}
-                onSave={savePayment}
-                onUpdate={updatePayment}
-                onDelete={deletePayment}
-                payments={payments}
-              />
-            } />
-            <Route path="clients" element={
-              <ClientsPage
-                busy={saving}
-                clients={clients}
-                onSave={saveClient}
-                onUpdate={updateClient}
-                onDelete={deleteClient}
-              />
-            } />
-            <Route path="dictionary" element={<DictionaryPage />} />
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
+          {renderPage()}
         </section>
       </div>
-
       <footer className="workspace-footer">
         <span>Legal practice management</span>
         <span>© 2026 LegalSmart</span>

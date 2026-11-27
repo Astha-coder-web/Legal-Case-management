@@ -12,6 +12,8 @@ dist
 dist-ssr
 *.local
 backend/.env
+backend/data/
+backend/reports/
 backend/.venv/
 backend/__pycache__/
 backend/**/__pycache__/

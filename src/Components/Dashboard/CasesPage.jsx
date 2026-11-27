@@ -1,13 +1,14 @@
 import { useState } from 'react'
+import { formatUserDate } from './formatUserDate.js'
 
-function formatDateTime(value) {
-  return new Intl.DateTimeFormat(undefined, {
+function formatDateTime(value, region) {
+  return formatUserDate(value, region, {
     dateStyle: 'medium',
     timeStyle: 'short',
-  }).format(new Date(value))
+  })
 }
 
-export default function CasesPage({ cases, onCreate, onEdit, onDelete }) {
+export default function CasesPage({ cases, onCreate, onEdit, onDelete, region }) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const searchTerm = query.trim().toLocaleLowerCase()
@@ -73,7 +74,7 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete }) {
             <article className="content-card case-card" key={item.id}>
               <div className="case-card-top">
                 <span className="case-tag">{item.case_number || 'CASE'}</span>
-                <time dateTime={item.hearing_at}>{formatDateTime(item.hearing_at)}</time>
+                  <time dateTime={item.hearing_at}>{formatDateTime(item.hearing_at, region)}</time>
               </div>
               <h3>{item.case_name}</h3>
               <p className="case-client"><span aria-hidden="true">♧</span> {item.client_name}</p>

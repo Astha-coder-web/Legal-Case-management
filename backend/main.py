@@ -17,15 +17,15 @@ Phase 1 implementation:
 from __future__ import annotations
 
 import hashlib
-import logging
+import os
 import secrets
 from base64 import b64decode
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import jwt
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import (
@@ -41,42 +41,46 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
+from gridfs import AsyncGridFSBucket
 from gridfs.errors import GridFSError
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from pymongo import ASCENDING, DESCENDING
+from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from pwdlib import PasswordHash
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from backend import config, database
-from backend.datetime_utils import (
-    hearing_display_fields,
-    now_utc,
-    require_utc,
-    validate_iana_timezone,
+load_dotenv(Path(__file__).with_name(".env"))
+
+MONGODB_URI = os.getenv("MONGODB_URI", "")
+MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "LegalCases")
+MONGODB_REMINDERS_DATABASE = os.getenv(
+    "MONGODB_REMINDERS_DATABASE", "AllRemainders"
 )
-from backend.logging_config import configure_logging
-from backend.services.audit import log_event
-from backend.storage.factory import get_storage_service, reset_storage_service
+JWT_SECRET = os.getenv("JWT_SECRET", "")
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_MINUTES = 30
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+COOKIE_NAME = "legalsmart_session"
+COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true"
+FRONTEND_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",")
+    if origin.strip()
+]
 
-# ---------------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------------
-configure_logging(config.LOG_LEVEL)
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Auth helpers
-# ---------------------------------------------------------------------------
 password_hash = PasswordHash.recommended()
-_dummy_hash = password_hash.hash(secrets.token_urlsafe(32))
+dummy_password_hash = password_hash.hash(secrets.token_urlsafe(32))
 
 
 # ---------------------------------------------------------------------------
 # Pydantic schemas
 # ---------------------------------------------------------------------------
 
-class SignupRequest(BaseModel):
+class SignupRequest(RequestModel):
     name: str = Field(min_length=1, max_length=100)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -90,9 +94,15 @@ class SignupRequest(BaseModel):
         return v
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(RequestModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+    remember_me: bool = False
+
+
+class PasswordChangeRequest(RequestModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class UserResponse(BaseModel):
@@ -100,9 +110,10 @@ class UserResponse(BaseModel):
     id: str
     name: str
     email: EmailStr
+    is_admin: bool = False
 
 
-class CaseCreate(BaseModel):
+class CaseCreate(RequestModel):
     case_name: str = Field(min_length=1, max_length=160)
     client_name: str = Field(min_length=1, max_length=100)
     case_number: str = Field(default="", max_length=80)
@@ -140,7 +151,7 @@ class CaseCreate(BaseModel):
         return validate_iana_timezone(v)
 
 
-class ClientCreate(BaseModel):
+class ClientCreate(RequestModel):
     name: str = Field(min_length=1, max_length=100)
     email: str = Field(default="", max_length=254)
     phone: str = Field(default="", max_length=40)
@@ -154,8 +165,20 @@ class ClientCreate(BaseModel):
             raise ValueError("Name must not be blank")
         return v
 
+    @field_validator("email")
+    @classmethod
+    def validate_optional_email(cls, value: str) -> str:
+        email = value.strip()
+        if not email:
+            return ""
+        try:
+            email_type_adapter.validate_python(email)
+        except ValidationError:
+            raise ValueError("Enter a valid email address") from None
+        return email
 
-class PaymentCreate(BaseModel):
+
+class PaymentCreate(RequestModel):
     description: str = Field(min_length=1, max_length=160)
     amount_cents: int = Field(gt=0, le=100_000_000)
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
@@ -224,31 +247,72 @@ def _token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _user_response(user: dict[str, Any]) -> UserResponse:
-    return UserResponse(id=str(user["_id"]), name=user["name"], email=user["email"])
+def csrf_token_for_secret(secret: str) -> str:
+    return hmac.new(
+        secret.encode("utf-8"),
+        b"LegalSmart CSRF token v1",
+        hashlib.sha256,
+    ).hexdigest()
 
 
-def _serialize(doc: dict[str, Any]) -> dict[str, Any]:
-    """Serialise a MongoDB document: convert ObjectId → str, strip user_id."""
-    return {
-        k: str(v) if isinstance(v, ObjectId) else v
-        for k, v in doc.items()
-        if k != "user_id"
-    } | {"id": str(doc["_id"])}
+def split_session_cookie(value: str | None) -> tuple[str, str] | None:
+    if not value or value.count(".") != 1:
+        return None
+    session_id, secret = value.split(".", 1)
+    if not session_id or not secret or len(value) > 256:
+        return None
+    return session_id, secret
 
 
-def _parse_object_id(value: str, label: str = "Resource") -> ObjectId:
-    try:
-        return ObjectId(value)
-    except (InvalidId, Exception):
-        raise HTTPException(status_code=404, detail=f"{label} not found") from None
+def request_origin(request: Request) -> str | None:
+    origin = request.headers.get("origin")
+    if origin:
+        return origin
+    referer = request.headers.get("referer")
+    if not referer:
+        return None
+    parsed = urlsplit(referer)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
-# ---------------------------------------------------------------------------
-# FastAPI dependency injection helpers
-# ---------------------------------------------------------------------------
+def is_allowed_origin(request: Request) -> bool:
+    origin = request_origin(request)
+    return origin is not None and origin in FRONTEND_ORIGINS
 
-def _get_db(request: Request) -> Any:
+
+def clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+
+def session_idle_duration(remember_me: bool) -> timedelta:
+    if remember_me:
+        return timedelta(days=REMEMBER_SESSION_IDLE_DAYS)
+    return timedelta(minutes=SESSION_IDLE_MINUTES)
+
+
+def session_max_duration(remember_me: bool) -> timedelta:
+    if remember_me:
+        return timedelta(days=REMEMBER_SESSION_MAX_DAYS)
+    return timedelta(hours=SESSION_MAX_HOURS)
+
+
+def user_response(user: dict[str, Any]) -> UserResponse:
+    return UserResponse(
+        id=str(user["_id"]),
+        name=user["name"],
+        email=user["email"],
+    )
+
+
+def get_database(request: Request) -> Any:
     return request.app.state.database
 
 
@@ -260,189 +324,297 @@ def _get_attachments_bucket(request: Request) -> Any:
     return request.app.state.attachments_bucket
 
 
-# ---------------------------------------------------------------------------
-# JWT / session helpers
-# ---------------------------------------------------------------------------
+def get_profile_photos_bucket(request: Request) -> Any:
+    return request.app.state.profile_photos_bucket
 
-def _create_access_token(user_id: str, jti: str, expires_at: datetime) -> str:
+
+def serialize_document(document: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: str(value) if isinstance(value, ObjectId) else value
+        for key, value in document.items()
+        if key != "user_id"
+    } | {"id": str(document["_id"])}
+
+
+def create_access_token(user_id: str, jti: str, expires_at: datetime) -> str:
     return jwt.encode(
         {
             "sub": user_id,
             "jti": jti,
-            "iat": now_utc(),
+            "iat": datetime.now(timezone.utc),
             "exp": expires_at,
-            "type": "access",
         },
-        config.JWT_SECRET,
-        algorithm=config.JWT_ALGORITHM,
+        JWT_SECRET,
+        algorithm=JWT_ALGORITHM,
     )
 
-
-def _set_access_cookie(response: Response, token: str, max_age: int) -> None:
-    response.set_cookie(
-        key=config.COOKIE_NAME_ACCESS,
-        value=token,
-        httponly=True,
-        secure=config.COOKIE_SECURE,
-        samesite=config.COOKIE_SAMESITE,
-        max_age=max_age,
-        path="/",
-        domain=config.COOKIE_DOMAIN,
-    )
-
-
-def _set_refresh_cookie(response: Response, token: str, max_age: int) -> None:
-    response.set_cookie(
-        key=config.COOKIE_NAME_REFRESH,
-        value=token,
-        httponly=True,
-        secure=config.COOKIE_SECURE,
-        samesite=config.COOKIE_SAMESITE,
-        max_age=max_age,
-        path="/api/auth",
-        domain=config.COOKIE_DOMAIN,
-    )
-
-
-def _clear_auth_cookies(response: Response) -> None:
-    for name, path in [
-        (config.COOKIE_NAME_ACCESS, "/"),
-        (config.COOKIE_NAME_REFRESH, "/api/auth"),
-    ]:
-        response.delete_cookie(
-            key=name,
-            httponly=True,
-            secure=config.COOKIE_SECURE,
-            samesite=config.COOKIE_SAMESITE,
-            path=path,
-            domain=config.COOKIE_DOMAIN,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Auth dependency
-# ---------------------------------------------------------------------------
 
 async def current_user(
     request: Request,
-    db: Annotated[Any, Depends(_get_db)],
+    database: Annotated[Any, Depends(get_database)],
 ) -> dict[str, Any]:
-    token = request.cookies.get(config.COOKIE_NAME_ACCESS)
+    token = request.cookies.get(COOKIE_NAME)
     if not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+        )
 
     try:
-        payload = jwt.decode(
-            token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM]
-        )
-        user_id: str = payload["sub"]
-        jti: str = payload["jti"]
-        if not user_id or not jti:
-            raise ValueError("Missing claims")
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload.get("sub")
+        jti = payload.get("jti")
+        if not isinstance(user_id, str) or not isinstance(jti, str):
+            raise jwt.InvalidTokenError("Missing token claims")
         object_id = ObjectId(user_id)
-    except Exception:
+    except (jwt.InvalidTokenError, ValueError):
         raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "Invalid or expired session"
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired session",
         ) from None
 
-    now = now_utc()
-    session = await db.sessions.find_one(
+    now = datetime.now(timezone.utc)
+    session = await database.sessions.find_one(
         {
-            "access_jti": jti,
-            "access_token_hash": _token_digest(token),
+            "jti": jti,
+            "token_hash": token_digest(token),
             "revoked_at": None,
-            "absolute_expires_at": {"$gt": now},
+            "expires_at": {"$gt": now},
         }
     )
-    if not session:
+    if not session or not hmac.compare_digest(
+        str(session.get("secret_hash", "")), token_digest(secret)
+    ):
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "Invalid or expired session"
         )
 
-    user = await db.users.find_one({"_id": object_id})
+    user = await database.users.find_one({"_id": object_id})
     if not user:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "Invalid or expired session"
         )
+    idle_expires_at = min(
+        now + session_idle_duration(bool(session.get("remember_me"))),
+        session["expires_at"],
+    )
+    await mongo_operation(
+        request,
+        "sessions",
+        "update_one refresh last_activity_at and idle_expires_at",
+        lambda: database.sessions.update_one(
+            {"session_id": session_id, "revoked_at": None},
+            {"$set": {"last_activity_at": now, "idle_expires_at": idle_expires_at}},
+        ),
+    )
+    request.state.auth_session = session
+    response.headers["X-CSRF-Token"] = csrf_token
+    if session.get("remember_me"):
+        remaining = max(1, int((session["expires_at"] - now).total_seconds()))
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=cookie_value,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite="lax",
+            max_age=remaining,
+            path="/",
+        )
     return user
 
 
-# ---------------------------------------------------------------------------
-# CSRF check for state-changing endpoints
-# ---------------------------------------------------------------------------
-
-def _csrf_check(request: Request) -> None:
-    """Verify the CSRF token header on state-changing requests.
-
-    For SameSite=Lax cookies this is defence-in-depth; for SameSite=None it
-    is essential.  The frontend must send X-CSRF-Token: 1 on every mutating
-    request.
-    """
-    # Only enforce when cookies are used (cookie-based auth).  Requests that
-    # carry no session cookie are unauthenticated and rejected upstream anyway.
-    if request.cookies.get(config.COOKIE_NAME_ACCESS):
-        header = request.headers.get(config.CSRF_HEADER, "")
-        if not header:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN,
-                "CSRF check failed. Send the X-CSRF-Token header.",
-            )
+async def require_admin(
+    user: Annotated[dict[str, Any], Depends(current_user)],
+) -> dict[str, Any]:
+    if not is_admin_user(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access is required",
+        )
+    return user
 
 
-# ---------------------------------------------------------------------------
-# Lifespan
-# ---------------------------------------------------------------------------
+async def fire_due_reminders(reminders_database: Any) -> None:
+    now = datetime.now(timezone.utc)
+    await reminders_database.reminders.update_many(
+        {
+            "status": "scheduled",
+            "hearing_at": {"$lte": now},
+        },
+        {"$set": {"status": "fired", "fired_at": now}},
+    )
+
+
+async def save_image_upload(
+    bucket: Any,
+    upload: UploadFile,
+    user_id: ObjectId,
+    case_id: ObjectId,
+) -> dict[str, Any]:
+    content_type = (upload.content_type or "").lower()
+    if not content_type.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"{upload.filename or 'Uploaded file'} is not an image",
+        )
+    filename = Path(upload.filename or "image").name
+    grid_file = bucket.open_upload_stream(
+        filename,
+        metadata={
+            "user_id": user_id,
+            "case_id": case_id,
+            "content_type": content_type,
+        },
+    )
+    try:
+        while chunk := await upload.read(UPLOAD_CHUNK_SIZE):
+            await grid_file.write(chunk)
+        await grid_file.close()
+    except (GridFSError, PyMongoError, OSError):
+        await grid_file.abort()
+        raise
+    return {
+        "id": str(grid_file._id),
+        "filename": filename,
+        "content_type": content_type,
+    }
+
+
+async def list_case_attachments(
+    bucket: Any, user_id: ObjectId, case_id: ObjectId
+) -> list[dict[str, Any]]:
+    files = await bucket.find(
+        {"metadata.user_id": user_id, "metadata.case_id": case_id}
+    ).to_list(length=None)
+    return [
+        {
+            "id": str(item._id),
+            "filename": item.filename,
+            "content_type": item.metadata["content_type"],
+            "length": item.length,
+        }
+        for item in files
+    ]
+
+
+def local_hearing_details(
+    hearing_at: datetime, timezone_name: str
+) -> dict[str, str]:
+    local_hearing = hearing_at.astimezone(ZoneInfo(timezone_name))
+    return {
+        "hearing_date": local_hearing.date().isoformat(),
+        "hearing_time": local_hearing.strftime("%H:%M"),
+        "hearing_day": local_hearing.strftime("%A"),
+        "hearing_timezone": timezone_name,
+    }
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    config.validate()
-    configure_logging(config.LOG_LEVEL)
+    if len(JWT_SECRET) < 32:
+        raise RuntimeError("JWT_SECRET must contain at least 32 characters")
+    if not MONGODB_URI:
+        raise RuntimeError("MONGODB_URI must be configured")
 
-    await database.connect()
-
-    app.state.database = database.get_db()
-    app.state.reminders_database = database.get_reminders_db()
-    app.state.attachments_bucket = database.get_attachments_bucket()
-
-    # Scheduler
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
-    scheduler = AsyncIOScheduler(timezone=timezone.utc)
-    scheduler.add_job(
-        _fire_due_reminders,
-        "interval",
-        seconds=config.REMINDER_POLL_INTERVAL_SECONDS,
-        args=[app.state.reminders_database],
-        id="fire_due_case_reminders",
-        replace_existing=True,
-        coalesce=True,
-        max_instances=1,
-    )
-    scheduler.start()
-    app.state.scheduler = scheduler
-    logger.info(
-        "LegalSmart started. env=%s debug=%s poll_interval=%ds",
-        config.APP_ENV, config.DEBUG, config.REMINDER_POLL_INTERVAL_SECONDS,
-    )
-    yield
-    if scheduler.running:
-        scheduler.shutdown(wait=False)
-    await database.disconnect()
+    client = AsyncMongoClient(MONGODB_URI, tz_aware=True)
+    try:
+        await client.admin.command("ping")
+        database = client[MONGODB_DATABASE]
+        reminders_database = client[MONGODB_REMINDERS_DATABASE]
+        await database.users.create_index(
+            [("email", ASCENDING)],
+            unique=True,
+            name="unique_user_email",
+        )
+        await database.sessions.create_index(
+            [("jti", ASCENDING)],
+            unique=True,
+            name="unique_session_jti",
+        )
+        await database.sessions.create_index(
+            [("expires_at", ASCENDING)],
+            expireAfterSeconds=0,
+            name="expire_sessions",
+        )
+        await database.cases.create_index(
+            [("user_id", ASCENDING), ("hearing_at", ASCENDING)],
+            name="user_case_hearings",
+        )
+        attachments_bucket = AsyncGridFSBucket(
+            database, bucket_name="case_attachments"
+        )
+        await database.clients.create_index(
+            [("user_id", ASCENDING), ("name", ASCENDING)],
+            name="user_clients",
+        )
+        await database.payments.create_index(
+            [("user_id", ASCENDING), ("created_at", ASCENDING)],
+            name="user_payments",
+        )
+        await reminders_database.reminders.create_index(
+            [("status", ASCENDING), ("hearing_at", ASCENDING)],
+            name="scheduled_reminders",
+        )
+        await reminders_database.reminders.create_index(
+            [("user_id", ASCENDING), ("status", ASCENDING)],
+            name="user_fired_reminders",
+        )
+        scheduler = AsyncIOScheduler(timezone=timezone.utc)
+        scheduler.add_job(
+            fire_due_reminders,
+            "interval",
+            seconds=5,
+            args=[reminders_database],
+            id="fire_due_case_reminders",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
+        scheduler.start()
+        app.state.mongo_client = client
+        app.state.database = database
+        app.state.reminders_database = reminders_database
+        app.state.attachments_bucket = attachments_bucket
+        app.state.scheduler = scheduler
+        yield
+    finally:
+        if "scheduler" in locals() and scheduler.running:
+            scheduler.shutdown(wait=False)
+        await client.close()
 
 
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
 
-app = FastAPI(title="LegalSmart API", version="2.0.0", lifespan=lifespan)
-
+app = FastAPI(title="LegalSmart API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", config.CSRF_HEADER],
-    expose_headers=[config.CSRF_HEADER],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def validate_mutating_request_origin(request: Request, call_next):
+    if (
+        request.url.path.startswith("/api/")
+        and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.url.path not in {
+            "/api/payments/webhook",
+            "/api/payments/webhooks/razorpay",
+            "/api/payments/razorpayx/webhook",
+            "/api/billing/razorpay/webhook",
+        }
+        and not is_allowed_origin(request)
+    ):
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={"detail": "This request origin is not allowed."},
+        )
+    return await call_next(request)
 
 
 # ---------------------------------------------------------------------------
@@ -530,10 +702,6 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-# ---------------------------------------------------------------------------
-# Auth
-# ---------------------------------------------------------------------------
-
 @app.post(
     "/api/auth/signup",
     response_model=UserResponse,
@@ -541,7 +709,7 @@ async def health() -> dict[str, str]:
 )
 async def signup(
     body: SignupRequest,
-    db: Annotated[Any, Depends(_get_db)],
+    database: Annotated[Any, Depends(get_database)],
 ) -> UserResponse:
     user = {
         "name": body.name,
@@ -550,7 +718,7 @@ async def signup(
         "created_at": now_utc(),
     }
     try:
-        result = await db.users.insert_one(user)
+        result = await database.users.insert_one(user)
     except DuplicateKeyError:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -568,49 +736,42 @@ async def login(
     response: Response,
     db: Annotated[Any, Depends(_get_db)],
 ) -> UserResponse:
-    email = _normalized_email(str(body.email))
-    user = await db.users.find_one({"email": email})
-    stored = user["password_hash"] if user else _dummy_hash
-    matches = password_hash.verify(body.password, stored)
-    if not user or not matches:
-        ip = request.client.host if request.client else "unknown"
-        logger.warning("Failed login attempt for email=%s ip=%s", email, ip)
-        await log_event(db, event="login_failed", details={"email": email}, ip_address=ip)
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
+    email = normalized_email(str(body.email))
+    user = await database.users.find_one({"email": email})
+    stored_password_hash = (
+        user["password_hash"] if user else dummy_password_hash
+    )
+    password_matches = password_hash.verify(body.password, stored_password_hash)
+    if not user or not password_matches:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
 
-    now = now_utc()
-    access_expires = now + timedelta(minutes=config.ACCESS_TOKEN_EXPIRE_MINUTES)
-    absolute_expires = now + timedelta(days=config.SESSION_ABSOLUTE_EXPIRE_DAYS)
-
-    access_jti = secrets.token_urlsafe(24)
-    refresh_token = secrets.token_urlsafe(48)
-    access_token = _create_access_token(str(user["_id"]), access_jti, access_expires)
-
-    await db.sessions.insert_one(
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    jti = secrets.token_urlsafe(24)
+    token = create_access_token(str(user["_id"]), jti, expires_at)
+    await database.sessions.insert_one(
         {
+            "jti": jti,
             "user_id": user["_id"],
-            "access_jti": access_jti,
-            "access_token_hash": _token_digest(access_token),
-            "refresh_token_hash": _token_digest(refresh_token),
+            "token_hash": token_digest(token),
             "created_at": now,
-            "access_expires_at": access_expires,
-            "absolute_expires_at": absolute_expires,
+            "expires_at": expires_at,
             "revoked_at": None,
-            "last_refresh_at": None,
         }
     )
-
-    _set_access_cookie(
-        response, access_token, config.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=ACCESS_TOKEN_MINUTES * 60,
+        path="/",
     )
-    _set_refresh_cookie(
-        response, refresh_token, config.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    )
-
-    ip = request.client.host if request.client else "unknown"
-    await log_event(db, event="login", user_id=user["_id"], ip_address=ip)
-    logger.info("Login: user_id=%s", user["_id"])
-    return _user_response(user)
+    return user_response(user)
 
 
 @app.get("/api/auth/me", response_model=UserResponse)
@@ -709,67 +870,31 @@ async def refresh_session(
 async def logout(
     request: Request,
     response: Response,
-    db: Annotated[Any, Depends(_get_db)],
+    database: Annotated[Any, Depends(get_database)],
 ) -> None:
-    token = request.cookies.get(config.COOKIE_NAME_ACCESS)
+    token = request.cookies.get(COOKIE_NAME)
     if token:
         try:
-            payload = jwt.decode(
-                token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM]
-            )
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
             jti = payload.get("jti")
             if isinstance(jti, str):
-                await db.sessions.update_one(
+                await database.sessions.update_one(
                     {
-                        "access_jti": jti,
-                        "access_token_hash": _token_digest(token),
+                        "jti": jti,
+                        "token_hash": token_digest(token),
                         "revoked_at": None,
                     },
-                    {"$set": {"revoked_at": now_utc()}},
+                    {"$set": {"revoked_at": datetime.now(timezone.utc)}},
                 )
         except jwt.InvalidTokenError:
             pass
-    _clear_auth_cookies(response)
-    logger.info("Logout.")
-
-
-# ---------------------------------------------------------------------------
-# Cases
-# ---------------------------------------------------------------------------
-
-async def _list_case_attachments(db: Any, case_id: ObjectId) -> list[dict[str, Any]]:
-    """Return attachment metadata for a case (all storage backends)."""
-    # All new uploads go through db.attachments (Cloudinary or GridFS)
-    att_docs = await db.attachments.find({"case_id": case_id}).to_list(length=None)
-    results = [
-        {
-            "id": str(doc["_id"]),
-            "filename": doc.get("original_filename", ""),
-            "content_type": doc.get("content_type", ""),
-            "size": doc.get("size", 0),
-            "storage": "gridfs" if doc.get("gridfs_id") else "cloudinary",
-        }
-        for doc in att_docs
-    ]
-
-    # Legacy: GridFS files uploaded before Phase 1 (no db.attachments entry)
-    bucket = database.get_attachments_bucket()
-    gfs_files = await bucket.find(
-        {"metadata.case_id": case_id}
-    ).to_list(length=None)
-    # Exclude any that already have an entry in db.attachments
-    existing_gridfs_ids = {doc.get("gridfs_id") for doc in att_docs if doc.get("gridfs_id")}
-    for f in gfs_files:
-        if str(f._id) not in existing_gridfs_ids:
-            results.append({
-                "id": str(f._id),
-                "filename": f.filename,
-                "content_type": f.metadata.get("content_type", ""),
-                "size": f.length,
-                "storage": "gridfs_legacy",
-            })
-
-    return results
+    response.delete_cookie(
+        key=COOKIE_NAME,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
 
 
 @app.get("/api/cases")
@@ -823,16 +948,16 @@ async def list_cases(
 
 @app.post("/api/cases", status_code=status.HTTP_201_CREATED)
 async def create_case(
-    request: Request,
     body: CaseCreate,
     user: Annotated[dict[str, Any], Depends(current_user)],
-    db: Annotated[Any, Depends(_get_db)],
-    reminders_db: Annotated[Any, Depends(_get_reminders_db)],
+    database: Annotated[Any, Depends(get_database)],
+    reminders_database: Annotated[Any, Depends(get_reminders_database)],
 ) -> dict[str, Any]:
     _csrf_check(request)
     now = now_utc()
     display = hearing_display_fields(body.hearing_at, body.hearing_timezone)
     case = {
+        "_id": case_id or ObjectId(),
         "user_id": user["_id"],
         "case_name": body.case_name,
         "client_name": body.client_name,
@@ -845,12 +970,12 @@ async def create_case(
         "notes": body.notes.strip(),
         "created_at": now,
     }
-    result = await db.cases.insert_one(case)
+    result = await database.cases.insert_one(case)
     case["_id"] = result.inserted_id
 
     if body.hearing_at > now and body.status != "closed":
         try:
-            await reminders_db.reminders.insert_one(
+            await reminders_database.reminders.insert_one(
                 {
                     "user_id": user["_id"],
                     "user_name": user["name"],
@@ -863,27 +988,25 @@ async def create_case(
                     "court_name": body.court_name,
                     "case_status": body.status,
                     "hearing_at": body.hearing_at,
-                    **display,
+                    **local_hearing_details(
+                        body.hearing_at, body.hearing_timezone
+                    ),
                     "notes": body.notes.strip(),
                     "status": "scheduled",
-                    "retry_count": 0,
                     "created_at": now,
                     "fired_at": None,
                     "delivered_at": None,
                 }
             )
         except PyMongoError:
-            await db.cases.delete_one({"_id": result.inserted_id, "user_id": user["_id"]})
+            await database.cases.delete_one(
+                {"_id": result.inserted_id, "user_id": user["_id"]}
+            )
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE,
                 "Could not schedule the reminder; the case was not saved",
             ) from None
-
-    await log_event(db, event="case_created", user_id=user["_id"],
-                    details={"case_id": str(result.inserted_id), "case_name": body.case_name})
-    s = _serialize(case)
-    s["attachments"] = []
-    return s
+    return serialize_document(case)
 
 
 @app.put("/api/cases/{case_id}")
@@ -923,20 +1046,25 @@ async def update_case(
         "case_status": body.status,
         "user_name": user["name"],
         "user_email": user["email"],
-        "status": "scheduled" if should_remind else "cancelled",
+        "status": "scheduled" if should_schedule_reminder else "cancelled",
         "fired_at": None,
         "delivered_at": None,
-        "retry_count": 0,
     }
-    rr = await reminders_db.reminders.update_many(
-        {"user_id": user["_id"], "case_id": oid},
-        {"$set": reminder_fields},
+    reminder_result = await reminders_database.reminders.update_many(
+        {"user_id": user["_id"], "case_id": object_id},
+        {
+            "$set": reminder_fields
+        },
     )
-    if should_remind and not rr.modified_count:
-        await reminders_db.reminders.insert_one(
-            {**reminder_fields, "user_id": user["_id"], "case_id": oid, "created_at": now}
+    if should_schedule_reminder and not reminder_result.modified_count:
+        await reminders_database.reminders.insert_one(
+            {
+                **reminder_fields,
+                "user_id": user["_id"],
+                "case_id": object_id,
+                "created_at": datetime.now(timezone.utc),
+            }
         )
-
     case.update(fields)
     s = _serialize(case)
     s["attachments"] = await _list_case_attachments(db, oid)
@@ -1538,240 +1666,24 @@ async def razorpay_create_order(
         rzp = get_razorpay_service()
     except RazorpayNotConfigured as exc:
         raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Payment gateway is not configured. Contact support.",
-        ) from exc
-
-    # Validate linked case/client if provided
-    case_oid: ObjectId | None = None
-    client_oid: ObjectId | None = None
-    if body.case_id:
-        case_oid = _parse_object_id(body.case_id, "Case")
-        if not await db.cases.find_one({"_id": case_oid, "user_id": user["_id"]}):
-            raise HTTPException(404, "Case not found")
-    if body.client_id:
-        client_oid = _parse_object_id(body.client_id, "Client")
-        if not await db.clients.find_one(
-            {"_id": client_oid, "user_id": user["_id"], "deleted_at": None}
-        ):
-            raise HTTPException(404, "Client not found")
-
-    # Internal receipt (Razorpay requires max 40 chars)
-    internal_ref = secrets.token_hex(8)
-    receipt = f"LS-{internal_ref}"
-
-    notes: dict[str, str] = {"user_id": str(user["_id"])}
-    if case_oid:
-        notes["case_id"] = str(case_oid)
-
-    try:
-        order = rzp.create_order(
-            amount_paise=body.amount_paise,
-            currency=body.currency,
-            receipt=receipt,
-            notes=notes,
-        )
-    except RazorpayError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
-
-    # Persist payment record
-    now = now_utc()
-    payment_doc = {
-        "user_id": user["_id"],
-        "case_id": case_oid,
-        "client_id": client_oid,
-        "description": body.description,
-        "amount_cents": body.amount_paise,  # paise for INR, cents for other currencies
-        "currency": body.currency,
-        "status": "pending",
-        "payment_type": "razorpay",
-        "razorpay_order_id": order["id"],
-        "razorpay_payment_id": None,
-        "razorpay_signature": None,
-        "internal_ref": internal_ref,
-        "created_at": now,
-        "verified_at": None,
-    }
-    result = await db.payments.insert_one(payment_doc)
-    payment_doc["_id"] = result.inserted_id
-
-    await log_event(
-        db, event="razorpay_order_created", user_id=user["_id"],
-        details={"razorpay_order_id": order["id"], "amount_paise": body.amount_paise},
-    )
-
-    return {
-        "payment_id": str(result.inserted_id),
-        "razorpay_order_id": order["id"],
-        "razorpay_key_id": config.RAZORPAY_KEY_ID,
-        "amount_paise": body.amount_paise,
-        "currency": body.currency,
-        "description": body.description,
-    }
-
-
-@app.post("/api/payments/razorpay/verify")
-async def razorpay_verify_payment(
-    request: Request,
-    body: RazorpayVerifyRequest,
-    user: Annotated[dict[str, Any], Depends(current_user)],
-    db: Annotated[Any, Depends(_get_db)],
-) -> dict[str, Any]:
-    """Verify Razorpay payment signature and update payment status."""
-    _csrf_check(request)
-    from backend.services.razorpay_service import (
-        RazorpayError,
-        RazorpayNotConfigured,
-        get_razorpay_service,
-    )
-
-    try:
-        rzp = get_razorpay_service()
-    except RazorpayNotConfigured as exc:
-        raise HTTPException(503, "Payment gateway not configured.") from exc
-
-    # Find the payment record
-    payment = await db.payments.find_one(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reminder not found",
+        ) from None
+    result = await reminders_database.reminders.update_one(
         {
+            "_id": object_id,
             "user_id": user["_id"],
-            "razorpay_order_id": body.razorpay_order_id,
-            "payment_type": "razorpay",
-        }
-    )
-    if not payment:
-        raise HTTPException(404, "Payment order not found")
-
-    if payment.get("status") == "paid":
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, "Payment has already been verified."
-        )
-
-    # Verify signature
-    if not rzp.verify_payment_signature(
-        body.razorpay_order_id,
-        body.razorpay_payment_id,
-        body.razorpay_signature,
-    ):
-        await db.payments.update_one(
-            {"_id": payment["_id"]},
-            {"$set": {"status": "failed", "razorpay_payment_id": body.razorpay_payment_id}},
-        )
-        await log_event(
-            db, event="razorpay_verification_failed", user_id=user["_id"],
-            details={"razorpay_order_id": body.razorpay_order_id},
-        )
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Payment signature verification failed.")
-
-    # Mark as paid
-    now = now_utc()
-    await db.payments.update_one(
-        {"_id": payment["_id"]},
+            "status": "fired",
+        },
         {
             "$set": {
-                "status": "paid",
-                "razorpay_payment_id": body.razorpay_payment_id,
-                "razorpay_signature": body.razorpay_signature,
-                "verified_at": now,
+                "status": "delivered",
+                "delivered_at": datetime.now(timezone.utc),
             }
         },
     )
-
-    await log_event(
-        db, event="razorpay_payment_verified", user_id=user["_id"],
-        details={
-            "razorpay_order_id": body.razorpay_order_id,
-            "razorpay_payment_id": body.razorpay_payment_id,
-        },
-    )
-
-    payment["status"] = "paid"
-    payment["razorpay_payment_id"] = body.razorpay_payment_id
-    return {"status": "paid", "payment_id": str(payment["_id"])}
-
-
-@app.post("/api/payments/razorpay/webhook")
-async def razorpay_webhook(request: Request, db: Annotated[Any, Depends(_get_db)]) -> JSONResponse:
-    """Process Razorpay webhook events.
-
-    Verifies the webhook signature using the raw request body and processes
-    events idempotently using the event ID.
-    """
-    from backend.services.razorpay_service import (
-        RazorpayError,
-        RazorpayNotConfigured,
-        get_razorpay_service,
-    )
-
-    raw_body = await request.body()
-    signature = request.headers.get("X-Razorpay-Signature", "")
-
-    try:
-        rzp = get_razorpay_service()
-    except RazorpayNotConfigured:
-        return JSONResponse({"status": "gateway_not_configured"}, status_code=503)
-
-    try:
-        if not rzp.verify_webhook_signature(raw_body, signature):
-            logger.warning("Razorpay webhook: invalid signature")
-            return JSONResponse({"status": "invalid_signature"}, status_code=400)
-    except RazorpayError:
-        return JSONResponse({"status": "webhook_secret_not_configured"}, status_code=503)
-
-    import json
-
-    try:
-        event_data = json.loads(raw_body)
-    except json.JSONDecodeError:
-        return JSONResponse({"status": "invalid_json"}, status_code=400)
-
-    event_id = event_data.get("id")
-    event_type = event_data.get("event")
-
-    if not event_id or not event_type:
-        return JSONResponse({"status": "missing_fields"}, status_code=400)
-
-    # Idempotency check
-    try:
-        await db.webhook_events.insert_one(
-            {"event_id": event_id, "event_type": event_type, "received_at": now_utc()}
+    if not result.modified_count:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Reminder not found",
         )
-    except DuplicateKeyError:
-        logger.info("Duplicate Razorpay webhook event: %s", event_id)
-        return JSONResponse({"status": "already_processed"})
-
-    # Process event
-    entity = event_data.get("payload", {}).get("payment", {}).get("entity", {})
-    razorpay_order_id = entity.get("order_id")
-    razorpay_payment_id = entity.get("id")
-
-    if event_type == "payment.captured":
-        if razorpay_order_id:
-            await db.payments.update_one(
-                {"razorpay_order_id": razorpay_order_id},
-                {
-                    "$set": {
-                        "status": "paid",
-                        "razorpay_payment_id": razorpay_payment_id,
-                        "verified_at": now_utc(),
-                    }
-                },
-            )
-            logger.info("Webhook: payment.captured order=%s", razorpay_order_id)
-
-    elif event_type == "payment.failed":
-        if razorpay_order_id:
-            await db.payments.update_one(
-                {"razorpay_order_id": razorpay_order_id, "status": "pending"},
-                {"$set": {"status": "failed", "razorpay_payment_id": razorpay_payment_id}},
-            )
-            logger.info("Webhook: payment.failed order=%s", razorpay_order_id)
-
-    elif event_type == "order.paid":
-        if razorpay_order_id:
-            await db.payments.update_one(
-                {"razorpay_order_id": razorpay_order_id},
-                {"$set": {"status": "paid", "verified_at": now_utc()}},
-            )
-            logger.info("Webhook: order.paid order=%s", razorpay_order_id)
-
-    return JSONResponse({"status": "ok"})

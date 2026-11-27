@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { formatUserDate } from './formatUserDate.js'
 
 // ---------------------------------------------------------------------------
 // Date helpers
@@ -24,6 +25,8 @@ function utcISOToLocalDateKey(isoString) {
   return dateKey(new Date(isoString))
 }
 
+function formatDate(value, region, options = { dateStyle: 'medium' }) {
+  return formatUserDate(value, region, options)
 function formatDate(value, options = { dateStyle: 'medium' }) {
   return new Intl.DateTimeFormat(undefined, options).format(
     value instanceof Date ? value : new Date(value),
@@ -77,9 +80,21 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
   }, {})
 
   const selectedDateCases = casesByDate[selectedDate] || []
-  const pendingCents = payments
-    .filter((p) => p.status === 'pending')
-    .reduce((sum, p) => sum + p.amount_cents, 0)
+  const pendingByCurrency = payments
+    .filter((payment) => payment.status === 'pending')
+    .reduce((totals, payment) => ({
+      ...totals,
+      [payment.currency]: (totals[payment.currency] || 0) + payment.amount_cents,
+    }), {})
+  const invoiceOutstanding = invoices.reduce((total, invoice) => total + Number(invoice.outstanding_amount_paise || 0), 0)
+  if (invoiceOutstanding > 0) pendingByCurrency.INR = (pendingByCurrency.INR || 0) + invoiceOutstanding
+  const pendingDisplay = Object.keys(pendingByCurrency).length
+    ? Object.entries(pendingByCurrency).map(([currency, cents]) => new Intl.NumberFormat(region?.number_format || 'en-IN', {
+      style: 'currency', currency, maximumFractionDigits: 0,
+    }).format(cents / 100)).join(' · ')
+    : new Intl.NumberFormat(region?.number_format || 'en-IN', {
+      style: 'currency', currency: region?.currency || 'INR', maximumFractionDigits: 0,
+    }).format(0)
 
   function moveMonth(offset) {
     setDisplayedMonth((m) => new Date(m.getFullYear(), m.getMonth() + offset, 1))
@@ -111,7 +126,7 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
         <div className="calendar-toolbar">
           <div>
             <span className="eyebrow">SCHEDULE</span>
-            <h3>{formatDate(displayedMonth, { month: 'long', year: 'numeric' })}</h3>
+            <h3>{formatDate(displayedMonth, region, { month: 'long', year: 'numeric' })}</h3>
           </div>
           <div className="calendar-navigation">
             <button aria-label="Previous month" onClick={() => moveMonth(-1)} type="button">‹</button>
@@ -128,7 +143,7 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
         </div>
 
         <div className="calendar-grid-scroll">
-          <div className="calendar-grid" role="grid" aria-label={formatDate(displayedMonth, { month: 'long', year: 'numeric' })}>
+          <div className="calendar-grid" role="grid" aria-label={formatDate(displayedMonth, region, { month: 'long', year: 'numeric' })}>
             {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
               <div className="calendar-weekday" key={d} role="columnheader">{d}</div>
             ))}
@@ -147,7 +162,7 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
                   role="gridcell"
                 >
                   <button
-                    aria-label={`${formatDate(date)}${dayCases.length ? `, ${dayCases.length} ${dayCases.length === 1 ? 'case' : 'cases'}` : ''}`}
+                    aria-label={`${formatDate(date, region)}${dayCases.length ? `, ${dayCases.length} ${dayCases.length === 1 ? 'case' : 'cases'}` : ''}`}
                     className="calendar-date-button"
                     onClick={() => selectDate(key)}
                     type="button"
@@ -185,20 +200,20 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
           <div className="selected-day-cases">
             <div>
               <span className="eyebrow">CASES ON THIS DATE</span>
-              <h4>{formatDate(new Date(`${selectedDate}T12:00:00`))}</h4>
+              <h4>{formatDate(new Date(`${selectedDate}T12:00:00`, region))}</h4>
             </div>
             {selectedDateCases.map((item) => (
               <button className="selected-day-case" key={item.id} onClick={() => setSelectedCase(item)} type="button">
                 <span className={`calendar-dot calendar-dot-${caseColor(item, selectedDate, today)}`} />
                 <span>{item.case_number ? `${item.case_number} · ` : ''}{item.case_name}</span>
-                <span>{formatDate(item.hearing_at, { timeStyle: 'short' })}</span>
+                <span>{formatDate(item.hearing_at, region, { timeStyle: 'short' })}</span>
               </button>
             ))}
           </div>
         )}
         {selectedDate && selectedDateCases.length === 0 && (
           <p className="calendar-no-cases">
-            {formatDate(new Date(`${selectedDate}T12:00:00`))} · No cases scheduled.
+            {formatDate(new Date(`${selectedDate}T12:00:00`, region))} · No cases scheduled.
           </p>
         )}
       </section>
@@ -217,6 +232,7 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
         </article>
         <article className="stat-card">
           <span className="stat-label">PENDING PAYMENTS</span>
+          <strong>{pendingDisplay}</strong>
           <strong>
             {new Intl.NumberFormat(undefined, {
               style: 'currency',
@@ -253,7 +269,7 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
               {selectedCase.court_name && <div><dt>Court</dt><dd>{selectedCase.court_name}</dd></div>}
               <div>
                 <dt>Hearing</dt>
-                <dd>{formatDate(selectedCase.hearing_at, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
+                <dd>{formatDate(selectedCase.hearing_at, region, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
               </div>
               {selectedCase.notes && (
                 <div className="case-detail-notes"><dt>Notes</dt><dd>{selectedCase.notes}</dd></div>

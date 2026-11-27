@@ -271,6 +271,25 @@
   box-shadow: 0 0 0 3px rgba(185, 139, 80, 0.1);
 }
 
+.password-field {
+  position: relative;
+}
+
+.password-field .auth-input {
+  padding-right: 64px;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 58px;
+  height: 47px;
+  padding: 0 12px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
 .label-row {
   display: flex;
   align-items: baseline;
@@ -354,6 +373,23 @@
 .primary-button > span:last-child {
   color: #dfbd8c;
   font-size: 17px;
+}
+
+.remember-me-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 4px 0 2px;
+  color: #777873;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.remember-me-option input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #987344;
 }
 
 .form-switch {
@@ -564,8 +600,8 @@
   }
 
   .auth-visual {
-    min-height: 330px;
-    padding: 25px 25px 20px;
+    min-height: auto;
+    padding: 20px 25px 12px;
   }
 
   .auth-visual::before {
@@ -583,46 +619,43 @@
 
   .secure-label {
     font-size: 7px;
-    letter-spacing: 0.8px;
+    letter-spacing: 0.4px;
+    gap: 5px;
   }
 
   .visual-copy {
-    margin: 39px 0 25px;
+    margin: 14px 0 0;
   }
 
   .visual-copy h1 {
-    margin: 12px 0 10px;
-    font-size: 43px;
-    letter-spacing: -1.6px;
+    margin: 8px 0 0;
+    font-size: clamp(32px, 8vw, 38px);
+    letter-spacing: -1.2px;
   }
 
   .visual-copy p {
-    max-width: 350px;
-    font-size: 12px;
-  }
-
-  .visual-rule,
-  .visual-caption {
     display: none;
   }
 
+  .visual-rule,
+  .visual-caption,
   .visual-bottom {
-    font-size: 8px;
+    display: none;
   }
 
   .auth-panel {
-    min-height: 610px;
-    padding: 25px 25px 20px;
+    min-height: auto;
+    padding: 18px 25px 20px;
   }
 
   .auth-form-wrap {
     width: min(100%, 390px);
-    padding: 48px 0;
+    padding: 22px 0;
   }
 
   .signup-wrap {
-    padding-top: 36px;
-    padding-bottom: 36px;
+    padding-top: 24px;
+    padding-bottom: 24px;
   }
 
   .auth-footer {
@@ -644,6 +677,11 @@
   .brand-mark {
     width: 30px;
     height: 30px;
+  }
+
+  .secure-label {
+    font-size: 6px;
+    letter-spacing: 0.2px;
   }
 }
 

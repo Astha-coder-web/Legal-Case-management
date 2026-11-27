@@ -13,6 +13,31 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     let mounted = true
     async function restoreSession() {
+      let restoredUser
+      let lastError
+
+      try {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            restoredUser = await authRequest('/api/auth/me', {
+              signal: AbortSignal.timeout(5000),
+            })
+            lastError = null
+            break
+          } catch (sessionError) {
+            lastError = sessionError
+            const retryable = !sessionError.status || sessionError.status >= 500
+            if (!retryable || attempt === 2) break
+            await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)))
+          }
+        }
+
+        if (mounted && restoredUser) {
+          setUser(restoredUser)
+          setPage('dashboard')
+          setError('')
+        } else if (mounted && lastError?.status !== 401 && lastError) {
+          setError(lastError.message)
       try {
         const restoredUser = await authRequest('/api/auth/me')
         if (mounted) setUser(restoredUser)
@@ -29,15 +54,49 @@ export function AuthProvider({ children }) {
     return () => { mounted = false }
   }, [])
 
-  const login = useCallback(async ({ email, password }) => {
+  useEffect(() => {
+    function handleExpiredSession() {
+      setUser(null)
+      setPage('login')
+      setNotice('')
+      setError('Your session expired. Sign in again to continue.')
+      setBusy(false)
+    }
+
+    function handleEndedSession(event) {
+      setUser(null)
+      setPage('login')
+      setError('')
+      setNotice(event.detail || 'You have been signed out.')
+      setBusy(false)
+    }
+
+    window.addEventListener('legalsmart:session-expired', handleExpiredSession)
+    window.addEventListener('legalsmart:session-ended', handleEndedSession)
+    return () => {
+      window.removeEventListener('legalsmart:session-expired', handleExpiredSession)
+      window.removeEventListener('legalsmart:session-ended', handleEndedSession)
+    }
+  }, [])
+
+  const login = useCallback(async ({ email, password, rememberMe = false }) => {
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const authenticatedUser = await authRequest('/api/auth/login', {
+      await authRequest('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, remember_me: rememberMe }),
       })
+      let authenticatedUser
+      try {
+        authenticatedUser = await authRequest('/api/auth/me')
+      } catch (sessionError) {
+        if (sessionError.status === 401) {
+          throw new Error('Sign-in completed, but the session could not be verified. Check your browser cookie settings and try again.')
+        }
+        throw sessionError
+      }
       setUser(authenticatedUser)
     } catch (loginError) {
       setError(loginError.message)
@@ -72,9 +131,17 @@ export function AuthProvider({ children }) {
       // Even on failure we clear local state so the user can re-authenticate
     } finally {
       setUser(null)
-      setNotice('')
+      setNotice('You have signed out of LegalSmart.')
       setBusy(false)
     }
+  }, [])
+
+  const updateUser = useCallback((updates) => {
+    setUser((current) => current ? { ...current, ...updates } : current)
+  }, [])
+
+  const updateUser = useCallback((updates) => {
+    setUser((current) => current ? { ...current, ...updates } : current)
   }, [])
 
   const clearMessages = useCallback(() => {
@@ -92,6 +159,23 @@ export function AuthProvider({ children }) {
     login,
     signup,
     logout,
+    updateUser,
+    showLogin,
+    showSignup,
+  }), [
+    page,
+    user,
+    notice,
+    error,
+    busy,
+    isCheckingSession,
+    login,
+    signup,
+    logout,
+    updateUser,
+    showLogin,
+    showSignup,
+  ])
     clearMessages,
   }), [user, notice, error, busy, isCheckingSession, login, signup, logout, clearMessages])
 

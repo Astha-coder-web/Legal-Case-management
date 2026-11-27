@@ -8,6 +8,69 @@
  */
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+let csrfToken = ''
+const PUBLIC_AUTH_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/signup',
+  '/api/auth/me',
+])
+
+function notifyExpiredSession(path) {
+  const requestPath = path.split(/[?#]/, 1)[0]
+  if (
+    typeof window !== 'undefined'
+    && !PUBLIC_AUTH_PATHS.has(requestPath)
+  ) {
+    window.dispatchEvent(new Event('legalsmart:session-expired'))
+  }
+}
+
+async function readResponseBody(response) {
+  const body = await response.text().catch(() => '')
+  if (!body) return { payload: {}, raw: '' }
+
+  try {
+    return { payload: JSON.parse(body), raw: '' }
+  } catch {
+    return { payload: null, raw: body }
+  }
+}
+
+function describeApiError(response, payload, rawBody, path, method) {
+  const requestPath = path.split(/[?#]/, 1)[0]
+  const isAuthenticationRequest = requestPath.startsWith('/api/auth/')
+  const apiName = isAuthenticationRequest ? 'authentication API' : 'LegalSmart API'
+  const requestLabel = PUBLIC_AUTH_PATHS.has(requestPath) || requestPath.startsWith('/api/translator/')
+    ? `${method} ${requestPath}`
+    : ''
+  const requestContext = requestLabel ? ` (${requestLabel})` : ''
+  const detail = Array.isArray(payload?.detail)
+    ? payload.detail.map((issue) => {
+      const field = Array.isArray(issue.loc) ? issue.loc.slice(1).join('.') : ''
+      return field ? `${field}: ${issue.msg}` : issue.msg
+    }).join('; ')
+    : payload?.detail
+
+  if (typeof detail === 'string' && detail) {
+    return response.status >= 500 && requestContext
+      ? `${detail} (${requestLabel})`
+      : detail
+  }
+
+  if (/http proxy error|econnrefused|connect econnrefused/i.test(rawBody)) {
+    return `The Vite proxy could not reach FastAPI at 127.0.0.1:8000${requestContext}. Start the API with the project startup command and confirm MongoDB is available.`
+  }
+
+  if (response.status === 404) {
+    return `The ${apiName} route${requestContext} was not found (HTTP 404). Restart the project services from the project root.`
+  }
+
+  if (payload === null || response.status >= 500) {
+    return `The ${apiName} request${requestContext} returned an unexpected response (HTTP ${response.status}). Check the FastAPI log for the matching route.`
+  }
+
+  return `The request failed (HTTP ${response.status}). Check the submitted details and try again.`
+}
 
 /** Sent on every mutating request to satisfy the backend CSRF check. */
 const CSRF_HEADER = 'X-CSRF-Token'
@@ -50,35 +113,29 @@ function refreshSession() {
  * @param {RequestInit & { _retry?: boolean }} options
  */
 export async function authRequest(path, options = {}) {
-  const isFormData = options.body instanceof FormData
-  const isRetry = Boolean(options._retry)
-
   let response
+  const isFormData = options.body instanceof FormData
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...options,
       credentials: 'include',
-      signal: options.signal ?? (!isFormData ? AbortSignal.timeout(20000) : undefined),
+      signal: options.signal || (!isFormData && AbortSignal.timeout(15000)),
       headers: {
         ...(!isFormData && { 'Content-Type': 'application/json' }),
-        // Always send the CSRF header — backend only checks on mutating endpoints
-        // but it doesn't hurt on GET requests either.
-        [CSRF_HEADER]: '1',
         ...options.headers,
       },
     })
   } catch (requestError) {
     if (requestError.name === 'TimeoutError' || requestError.name === 'AbortError') {
       throw new Error(
-        'The API did not respond in time. Check that the backend is running.',
+        'The authentication API did not respond. Start FastAPI and make sure MongoDB is available.',
       )
     }
     throw new Error(
-      'Cannot reach the API. Start the FastAPI backend and check the Vite proxy.',
+      'Cannot reach the authentication API. Start FastAPI and check the Vite API proxy.',
     )
   }
 
-  // 204 No Content
   if (response.status === 204) return null
 
   // Auto-refresh on 401 (once per original request)
@@ -95,14 +152,45 @@ export async function authRequest(path, options = {}) {
     return authRequest(path, { ...options, _retry: true })
   }
 
-  const result = await response.json().catch(() => ({}))
+  const { payload: result, raw } = await readResponseBody(response)
   if (!response.ok) {
-    const error = new Error(result.detail || 'The request could not be completed.')
+    const error = new Error(describeApiError(response, result, raw, path, method))
     error.status = response.status
+    error.payload = result
+    if (response.status === 401) notifyExpiredSession(path)
     throw error
   }
 
-  return result
+  return result ?? {}
+}
+
+export async function authBlobRequest(path) {
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      credentials: 'include',
+      signal: AbortSignal.timeout(30000),
+    })
+  } catch (requestError) {
+    if (requestError.name === 'TimeoutError' || requestError.name === 'AbortError') {
+      throw new Error('The download took too long. Try again.')
+    }
+    throw new Error('Cannot reach the LegalSmart API. Start FastAPI and check the Vite API proxy.')
+  }
+
+  const responseCsrfToken = response.headers.get('X-CSRF-Token')
+  if (responseCsrfToken) csrfToken = responseCsrfToken
+
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}))
+    if (response.status === 401) notifyExpiredSession(path)
+    throw new Error(
+      typeof result.detail === 'string' && result.detail
+        ? result.detail
+        : 'The translated PDF could not be downloaded. Try again.',
+    )
+  }
+  return response.blob()
 }
 
 // ---------------------------------------------------------------------------
