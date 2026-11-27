@@ -1,0 +1,220 @@
+.text-translator {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+}
+
+.translator-panel {
+  min-width: 0;
+  padding: 21px;
+}
+
+.translator-heading h3 {
+  margin: 6px 0;
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 400;
+}
+
+.translator-heading p,
+.translator-result-heading p,
+.translator-note {
+  margin: 5px 0 0;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.translator-language-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.translator-language-row .workspace-field,
+.translator-text-field {
+  display: grid;
+  gap: 7px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  letter-spacing: 0.35px;
+}
+
+.translator-language-row select,
+.translator-text-field textarea {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 0;
+  background: var(--workspace-paper, #fffdfa);
+  color: var(--workspace-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.translator-language-row select:focus,
+.translator-text-field textarea:focus {
+  border-color: #b4874f;
+  outline: 2px solid rgba(180, 135, 79, 0.15);
+}
+
+.translator-swap {
+  min-height: 42px;
+  margin-bottom: 0;
+  white-space: nowrap;
+}
+
+.translator-swap:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.translator-text-field {
+  margin-top: 15px;
+}
+
+.translator-text-field textarea {
+  min-height: 150px;
+  resize: vertical;
+  line-height: 1.65;
+}
+
+.translator-submit-row,
+.translator-result-heading,
+.translator-result-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.translator-submit-row {
+  margin-top: 10px;
+}
+
+.translator-submit-row small {
+  color: var(--workspace-muted);
+  font-size: 10px;
+}
+
+.translator-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.translator-consent input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
+  accent-color: #94734b;
+}
+
+.translator-result {
+  min-width: 0;
+  padding: 21px;
+}
+
+.translator-result-heading {
+  align-items: flex-start;
+}
+
+.translator-result-heading p {
+  margin-top: 6px;
+}
+
+.translator-result-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.translator-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.translator-comparison section {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--workspace-line);
+  background: var(--workspace-paper, #fffdfa);
+}
+
+.translator-comparison h4 {
+  margin: 0 0 9px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+}
+
+.translator-comparison p {
+  margin: 0;
+  color: var(--workspace-ink);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.translator-comparison p[lang='hi'] {
+  font-family: 'Noto Sans Devanagari', 'Nirmala UI', sans-serif;
+}
+
+.translator-note {
+  margin-top: 14px;
+  font-style: italic;
+}
+
+:root[data-theme='dark'] .translator-language-row select,
+:root[data-theme='dark'] .translator-text-field textarea,
+:root[data-theme='dark'] .translator-comparison section {
+  border-color: var(--workspace-line);
+  background: var(--workspace-paper);
+  color: var(--workspace-ink);
+}
+
+@media (max-width: 620px) {
+  .translator-panel,
+  .translator-result {
+    padding: 16px;
+  }
+
+  .translator-language-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .translator-swap {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
+  }
+
+  .translator-language-row label:last-child {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .translator-result-heading {
+    flex-direction: column;
+  }
+
+  .translator-result-actions {
+    justify-content: flex-start;
+  }
+
+  .translator-comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

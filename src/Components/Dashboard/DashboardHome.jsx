@@ -51,6 +51,15 @@ function statusLabel(item, hearingDay, today) {
 // ---------------------------------------------------------------------------
 
 export default function DashboardHome({ cases, clients, payments, onNavigate, onEditCase }) {
+export default function DashboardHome({
+  cases,
+  clients,
+  payments,
+  invoices = [],
+  onNavigate,
+  onEditCase,
+  region,
+}) {
   const [now] = useState(() => new Date())
   const [displayedMonth, setDisplayedMonth] = useState(
     () => new Date(now.getFullYear(), now.getMonth(), 1),
@@ -95,6 +104,9 @@ export default function DashboardHome({ cases, clients, payments, onNavigate, on
     : new Intl.NumberFormat(region?.number_format || 'en-IN', {
       style: 'currency', currency: region?.currency || 'INR', maximumFractionDigits: 0,
     }).format(0)
+  const pendingCents = payments
+    .filter((p) => p.status === 'pending')
+    .reduce((sum, p) => sum + p.amount_cents, 0)
 
   function moveMonth(offset) {
     setDisplayedMonth((m) => new Date(m.getFullYear(), m.getMonth() + offset, 1))

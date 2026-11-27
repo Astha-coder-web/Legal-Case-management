@@ -8,7 +8,15 @@ export default function CreateCasePage({
   busy,
   caseItem,
 }) {
+  const [creationIdempotencyKey] = useState(() => (
+    window.crypto?.randomUUID?.()
+    || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+  ))
   const hasSavedClient = clients.some((client) => client.name === caseItem?.client_name)
+export default function CreateCasePage({ clients, onSave, onCancel, busy, caseItem }) {
+  const isEditing = Boolean(caseItem)
+  const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
+
   const [useCustomClient, setUseCustomClient] = useState(
     Boolean(caseItem?.client_name && !hasSavedClient),
   )
@@ -52,6 +60,9 @@ export default function CreateCasePage({
       hearing_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       notes: form.get('notes').trim(),
       attachments: form.getAll('attachments').filter((file) => file.size > 0),
+      creation_idempotency_key: creationIdempotencyKey,
+      notes:            form.get('notes').trim(),
+      attachments:      form.getAll('attachments').filter((f) => f.size > 0),
     })
   }
 

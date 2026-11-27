@@ -7,3 +7,10 @@ pwdlib[argon2]>=0.2,<1
 email-validator>=2.2,<3
 python-dotenv>=1.0,<2
 uvicorn[standard]>=0.34,<1
+<<<<<<< Updated upstream
+cloudinary>=1.41,<2
+razorpay>=1.4,<2
+=======
+PyMuPDF>=1.25,<2
+cryptography>=44,<49
+>>>>>>> Stashed changes

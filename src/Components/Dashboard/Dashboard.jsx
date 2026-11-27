@@ -32,9 +32,9 @@ const pageTitles = {
   settings: 'Settings',
 }
 
-export default function Dashboard({ theme, onToggleTheme }) {
-  const { user, error: authError, busy: authBusy, logout } = useAuth()
-  const [page, setPage] = useState('overview')
+export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanceChange, settings, settingsLoaded, settingsError, onSettingsChange, onRetrySettings }) {
+  const { user, error: authError } = useAuth()
+  const navigate = useNavigate()
   const [cases, setCases] = useState([])
   const [editingCase, setEditingCase] = useState(null)
   const [clients, setClients] = useState([])
@@ -62,10 +62,17 @@ export default function Dashboard({ theme, onToggleTheme }) {
   }, [currentPage])
 
   const loadWorkspace = useCallback(async () => {
-    const [loadedCases, loadedClients, loadedPayments] = await Promise.all([
-      authRequest('/api/cases'),
-      authRequest('/api/clients'),
-      authRequest('/api/payments'),
+    // Load all pages for each collection
+    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingUsage, billingHistory] = await Promise.all([
+      fetchAllPages('/api/cases'),
+      fetchAllPages('/api/clients'),
+      fetchAllPages('/api/payments'),
+      authRequest('/api/payments/invoices'),
+      authRequest('/api/payments/transactions'),
+      authRequest('/api/payments/expenses?include_voided=true'),
+      authRequest('/api/payments/provider-status'),
+      authRequest('/api/billing/usage'),
+      authRequest('/api/billing/history'),
     ])
     setCases(loadedCases)
     setClients(loadedClients)
@@ -182,7 +189,9 @@ export default function Dashboard({ theme, onToggleTheme }) {
         {
           method: editingCase ? 'PUT' : 'POST',
           body: JSON.stringify(caseFields),
+          ...(editingCase ? {} : { headers: { 'Idempotency-Key': creation_idempotency_key } }),
         },
+        { method: editingCase ? 'PUT' : 'POST', body: JSON.stringify(caseFields) },
       )
     } catch (saveError) {
       const paymentRequired = saveError.status === 402 && saveError.payload?.detail?.code === 'CASE_PAYMENT_REQUIRED'
@@ -314,6 +323,7 @@ export default function Dashboard({ theme, onToggleTheme }) {
       case 'create-case':
         return (
           <CreateCasePage
+            key={editingCase?.id || 'new-case'}
             busy={saving}
             caseItem={editingCase}
             clients={clients}
@@ -328,6 +338,7 @@ export default function Dashboard({ theme, onToggleTheme }) {
         return (
           <CasesPage
             cases={cases}
+            region={settings?.language_preferences}
             onCreate={() => {
               setEditingCase(null)
               setPage('create-case')
@@ -340,25 +351,116 @@ export default function Dashboard({ theme, onToggleTheme }) {
           />
         )
       case 'payments':
-        return <PaymentsPage busy={saving} onSave={savePayment} payments={payments} />
+        return <PaymentsPage
+          busy={saving}
+          billingHistory={caseBillingHistory}
+          billingUsage={caseBillingUsage}
+          cases={cases}
+          clients={clients}
+          expenses={expenses}
+          invoices={invoices}
+          onSave={savePayment}
+          onRefresh={loadWorkspace}
+          payments={payments}
+          providerStatus={paymentProviderStatus}
+          preferences={settings?.payment_preferences}
+          region={settings?.language_preferences}
+          transactions={transactions}
+        />
       case 'clients':
         return <ClientsPage busy={saving} clients={clients} onSave={saveClient} />
-      case 'dictionary':
-        return <DictionaryPage />
+      case 'knowledge':
+        return <KnowledgeHubPage isAdmin={user?.is_admin} />
+      case 'legal-review':
+        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} onNavigate={setPage} payments={payments} region={settings?.language_preferences} />
+      case 'translate-pdf':
+        return <PdfTranslatorPage />
+      case 'settings':
+        if (!settingsLoaded) return <div className="workspace-loading" aria-live="polite">Loading your settings…</div>
+        if (!settings && settingsError) return <div className="content-card settings-load-failure"><span className="eyebrow">SETTINGS</span><h2>Settings could not be loaded</h2><p>Reload your account preferences before editing them.</p><button className="primary-button compact-button" onClick={onRetrySettings} type="button">Try again</button></div>
+        return <SettingsPage
+          onAppearanceChange={onAppearanceChange}
+          onSettingsChange={onSettingsChange}
+          settings={settings}
+          settingsLoaded={settingsLoaded}
+          themeMode={themeMode}
+          user={user}
+        />
       default:
         return (
           <DashboardHome
             cases={cases}
             clients={clients}
+            invoices={invoices}
             onEditCase={(item) => {
               setEditingCase(item)
               setPage('create-case')
             }}
             onNavigate={setPage}
             payments={payments}
+            region={settings?.language_preferences}
           />
         )
     }
+  async function updatePayment(paymentId, data, onSaved) {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await authRequest(`/api/payments/${paymentId}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      })
+      await loadWorkspace()
+      setNotice('Payment record updated.')
+      onSaved?.()
+      return true
+    } catch (saveError) {
+      setError(saveError.message)
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function deletePayment(paymentId) {
+    if (!window.confirm('Remove this payment record?')) return
+    setError('')
+    setNotice('')
+    try {
+      await authRequest(`/api/payments/${paymentId}`, { method: 'DELETE' })
+      await loadWorkspace()
+      setNotice('Payment record voided.')
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  // Determine active sidebar page from current route
+  function handleNavigate(page) {
+    setCurrentPage(page)
+    navigate(`/dashboard/${page === 'overview' ? '' : page}`)
+  }
+
+  // Determine active page key from pathname
+  function getActivePage() {
+    const path = window.location.pathname
+    if (path.endsWith('/cases')) return 'cases'
+    if (path.endsWith('/create-case')) return 'create-case'
+    if (path.endsWith('/clients')) return 'clients'
+    if (path.endsWith('/payments')) return 'payments'
+    if (path.endsWith('/dictionary')) return 'dictionary'
+    return 'overview'
+  }
+
+  const activePage = getActivePage()
+
+  if (loading) {
+    return (
+      <main className="workspace-shell">
+        <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
+      </main>
+    )
   }
 
   return (
@@ -371,8 +473,8 @@ export default function Dashboard({ theme, onToggleTheme }) {
           <h1>Welcome, {user?.name || 'there'}</h1>
         </div>
         <div className="workspace-header-actions">
-          <span className="header-page-label">{pageTitles[page]}</span>
-          <ThemeToggle onToggle={onToggleTheme} theme={theme} />
+          <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
+          {page !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
           <button
             className={`notification-button${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
             disabled={settingsLoaded && settings?.notification_preferences?.hearing_reminders_in_app !== false && (notificationPermission === 'granted' || notificationPermission === 'unsupported')}
@@ -380,29 +482,111 @@ export default function Dashboard({ theme, onToggleTheme }) {
             type="button"
           >
             <span aria-hidden="true">♧</span>
+            {settings?.notification_preferences?.hearing_reminders_in_app === false
+              ? 'Reminders off in Settings'
+              : notificationPermission === 'granted' ? 'Reminders on' : 'Enable reminders'}
+            <span aria-hidden="true">{notificationPermission === 'granted' ? '🔔' : '🔕'}</span>
             {notificationPermission === 'granted' ? 'Reminders on' : 'Enable reminders'}
           </button>
-          <button className="text-button dashboard-logout" disabled={authBusy} onClick={logout} type="button">
+          <button
+            className="text-button dashboard-logout"
+            disabled={authBusy}
+            onClick={logout}
+            type="button"
+          >
             {authBusy ? 'Signing out…' : 'Sign out'}
           </button>
         </div>
       </header>
 
       <div className="workspace-layout">
-        <Sidebar onNavigate={setPage} page={page} />
-        <section className="workspace-main" aria-label={pageTitles[page]}>
-          {error && <p className="workspace-alert workspace-error" role="alert">{authError || error}</p>}
-          {notice && <p className="workspace-alert workspace-success" role="status">{notice}</p>}
-          {reminderMessage && (
+        <Sidebar isAdmin={user?.is_admin} onNavigate={handleNavigate} page={activePage} />
+        <section className="workspace-main" aria-label={pageTitles[activePage] || 'Dashboard'}>
+          {((error || settingsError || authError) || authError) && (
+            <p className="workspace-alert workspace-error" role="alert">{authError || error || settingsError}</p>
+          )}
+          {notice && (
+            <p className="workspace-alert workspace-success" role="status">{notice}</p>
+          )}
+          {reminderMessage && settings?.notification_preferences?.hearing_reminders_in_app !== false && (
             <div className="workspace-alert workspace-reminder" role="status">
               <span aria-hidden="true">✳</span>
               <span>{reminderMessage}</span>
               <button aria-label="Dismiss reminder" onClick={() => setReminderMessage('')} type="button">×</button>
             </div>
           )}
-          {renderPage()}
+          <CaseUsageBanner usage={caseBillingUsage} onOpenBilling={() => setPage('payments')} />
+
+          <Routes>
+            <Route index element={
+              <DashboardHome
+                cases={cases}
+                clients={clients}
+                payments={payments}
+                onEditCase={(item) => {
+                  setEditingCase(item)
+                  navigate('/dashboard/create-case')
+                }}
+                onNavigate={handleNavigate}
+              />
+            } />
+            <Route path="overview" element={<Navigate to="/dashboard" replace />} />
+            <Route path="create-case" element={
+              <CreateCasePage
+                busy={saving}
+                caseItem={editingCase}
+                clients={clients}
+                onCancel={() => {
+                  setEditingCase(null)
+                  navigate('/dashboard')
+                }}
+                onSave={saveCase}
+              />
+            } />
+            <Route path="cases" element={
+              <CasesPage
+                cases={cases}
+                onCreate={() => {
+                  setEditingCase(null)
+                  navigate('/dashboard/create-case')
+                }}
+                onDelete={deleteCase}
+                onEdit={(item) => {
+                  setEditingCase(item)
+                  navigate('/dashboard/create-case')
+                }}
+              />
+            } />
+            <Route path="payments" element={
+              <PaymentsPage
+                busy={saving}
+                onSave={savePayment}
+                onUpdate={updatePayment}
+                onDelete={deletePayment}
+                payments={payments}
+              />
+            } />
+            <Route path="clients" element={
+              <ClientsPage
+                busy={saving}
+                clients={clients}
+                onSave={saveClient}
+                onUpdate={updateClient}
+                onDelete={deleteClient}
+              />
+            } />
+            <Route path="dictionary" element={<DictionaryPage />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
         </section>
       </div>
+      {casePaymentRequest && <CasePaymentDialog
+        onClose={() => setCasePaymentRequest(null)}
+        onComplete={completePaidCase}
+        pendingCase={casePaymentRequest}
+        usage={caseBillingUsage}
+      />}
+
       <footer className="workspace-footer">
         <span>Legal practice management</span>
         <span>© 2026 LegalSmart</span>

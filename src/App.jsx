@@ -10,7 +10,12 @@ import PublicPaymentPage from './Components/PublicPaymentPage.jsx'
 import './App.css'
 
 function App() {
-  const { page, isCheckingSession } = useAuth()
+  const { page, user, isCheckingSession } = useAuth()
+  const [themeMode, setThemeMode] = useState(() => {
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+function useTheme() {
   const [theme, setTheme] = useState(() => {
     try {
       const stored = window.localStorage.getItem('legalsmart-theme')
@@ -19,9 +24,40 @@ function App() {
       return 'system'
     }
   })
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches || false)
+  const [settings, setSettings] = useState(null)
+  const [settingsOwner, setSettingsOwner] = useState('')
+  const [settingsReloadKey, setSettingsReloadKey] = useState(0)
+  const [settingsError, setSettingsError] = useState('')
+  const settingsLoaded = Boolean(user?.email && settingsOwner === user.email)
+  const currentSettings = settingsLoaded ? settings : null
+  const theme = themeMode === 'system' ? (systemDark ? 'dark' : 'light') : themeMode
+  const publicPaymentMatch = window.location.pathname.match(/^\/pay\/([A-Za-z0-9_-]{40,100})\/?$/)
 
-  function toggleTheme() {
-    setTheme((currentTheme) => currentTheme === 'dark' ? 'light' : 'dark')
+  function applyThemeMode(mode, ownerEmail = '') {
+    setThemeMode(mode)
+    try {
+      const key = ownerEmail ? `legalsmart-theme:${ownerEmail.trim().toLowerCase()}` : 'legalsmart-theme'
+      window.localStorage.setItem(key, mode)
+    } catch {
+      // Keep the selected theme for this session when storage is unavailable.
+    }
+  }
+
+  async function toggleTheme() {
+    const mode = theme === 'dark' ? 'light' : 'dark'
+    applyThemeMode(mode, page === 'dashboard' ? user?.email : '')
+    if (page !== 'dashboard') return
+    try {
+      const saved = await authRequest('/api/settings/appearance', {
+        method: 'PUT',
+        body: JSON.stringify({ theme: mode }),
+      })
+      setSettings((current) => ({ ...(current || {}), appearance_preferences: { theme: saved.theme }, appearance_configured: true }))
+      setSettingsError('')
+    } catch (saveError) {
+      setSettingsError(`Theme changed on this device, but could not be saved to your account: ${saveError.message}`)
+    }
   }
 
   useEffect(() => {

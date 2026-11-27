@@ -1,0 +1,671 @@
+.knowledge-page {
+  --knowledge-accent: #94734b;
+}
+
+.knowledge-page .workspace-alert {
+  flex-wrap: wrap;
+}
+
+.knowledge-page .workspace-error > span {
+  flex: 1 1 220px;
+}
+
+.knowledge-tabs {
+  display: flex;
+  gap: 5px;
+  overflow-x: auto;
+  margin: 0 0 20px;
+  padding: 0 0 7px;
+  border-bottom: 1px solid var(--workspace-line);
+  scrollbar-width: thin;
+}
+
+.knowledge-tabs button {
+  min-height: 38px;
+  flex: 0 0 auto;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.knowledge-tabs button:hover,
+.knowledge-tabs button.is-active {
+  border-color: var(--workspace-line);
+  background: rgba(255, 255, 255, 0.6);
+  color: var(--knowledge-accent);
+}
+
+.knowledge-tabs button.is-active { font-weight: 700; }
+
+.dictionary-inner-tabs {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--workspace-line);
+}
+
+.dictionary-inner-tabs button {
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--workspace-line);
+  background: transparent;
+  color: var(--workspace-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dictionary-inner-tabs button.is-active {
+  border-color: var(--knowledge-accent);
+  color: var(--knowledge-accent);
+  font-weight: 700;
+}
+
+.dictionary-workspace { display: grid; gap: 14px; min-width: 0; }
+.dictionary-intro { padding: 20px; }
+.dictionary-intro h3 { margin: 5px 0 6px; color: var(--workspace-ink); font-family: var(--serif); font-size: 23px; font-weight: 400; }
+.dictionary-intro p,
+.dictionary-intro small { display: block; max-width: 760px; margin: 0; color: var(--workspace-muted); font-size: 11px; line-height: 1.7; }
+.dictionary-intro small { margin-top: 9px; font-size: 10px; }
+.dictionary-reference-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px; }
+.dictionary-reference-links a,
+.dictionary-attribution a { color: var(--knowledge-accent); font-size: 10px; text-decoration: underline; text-underline-offset: 2px; }
+.dictionary-lookup-form { display: flex; align-items: stretch; gap: 10px; }
+.dictionary-lookup-form .dictionary-search { flex: 1 1 auto; margin: 0; }
+.dictionary-lookup-form .compact-button { flex: 0 0 auto; }
+.dictionary-empty-hint { display: grid; gap: 5px; padding: 17px 19px; color: var(--workspace-muted); font-size: 11px; }
+.dictionary-empty-hint strong { color: var(--workspace-ink); }
+.dictionary-word-card,
+.dictionary-detail,
+.dictionary-editor { min-width: 0; padding: 20px; }
+.dictionary-word-heading,
+.dictionary-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.dictionary-word-heading h3,
+.dictionary-detail h3,
+.dictionary-editor h3 { margin: 5px 0 2px; color: var(--workspace-ink); font-family: var(--serif); font-size: clamp(23px, 3vw, 31px); font-weight: 400; overflow-wrap: anywhere; }
+.dictionary-phonetic { color: var(--workspace-muted); font-size: 12px; }
+.dictionary-audio-list { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 15px 0; }
+.dictionary-audio-list > div { display: flex; align-items: center; gap: 8px; color: var(--workspace-muted); font-size: 11px; }
+.dictionary-audio-list audio { width: min(250px, 60vw); height: 34px; }
+.dictionary-origin,
+.dictionary-meanings,
+.dictionary-detail-definition { color: var(--workspace-ink); font-size: 12px; line-height: 1.75; }
+.dictionary-origin { padding-top: 12px; border-top: 1px solid var(--workspace-line); color: var(--workspace-muted); }
+.dictionary-origin strong { margin-right: 8px; color: var(--workspace-ink); }
+.dictionary-meaning { margin-top: 13px; padding-top: 11px; border-top: 1px solid var(--workspace-line); }
+.dictionary-meaning ol { display: grid; gap: 8px; margin: 7px 0 0; padding-left: 20px; }
+.dictionary-meaning li { padding-left: 4px; color: var(--workspace-ink); font-size: 12px; line-height: 1.7; }
+.dictionary-meaning li p { margin: 3px 0; }
+.dictionary-meaning blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--knowledge-accent); color: var(--workspace-muted); font-style: italic; }
+.dictionary-word-relations { display: grid; gap: 3px; margin-top: 5px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-attribution { margin: 15px 0 0; color: var(--workspace-muted); font-size: 10px; line-height: 1.7; }
+.dictionary-status { display: flex; align-items: center; gap: 6px; margin: 8px 0 !important; color: var(--workspace-muted); font-size: 9px !important; text-transform: capitalize; }
+.dictionary-status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #b27d3c; }
+.dictionary-status-dot.is-verified { background: #398363; }
+.dictionary-status-dot.is-needs_manual_review { background: #b27d3c; }
+.dictionary-status-dot.is-rejected { background: #b64b4b; }
+.dictionary-term-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); }
+.dictionary-legal-card { display: flex; flex-direction: column; align-items: flex-start; }
+.dictionary-legal-card > p:not(.dictionary-status) { flex: 1 1 auto; }
+.dictionary-card-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.text-button { padding: 2px 0; border: 0; background: transparent; color: var(--knowledge-accent); font: inherit; font-size: 10px; text-decoration: underline; cursor: pointer; }
+.dictionary-read-link { margin: 6px 0 10px; padding: 0; border: 0; background: transparent; color: var(--knowledge-accent); font: inherit; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.dictionary-legal-card .secondary-button { margin-top: auto; }
+.dictionary-legal-card .knowledge-hindi small,
+.dictionary-detail .knowledge-hindi small { display: block; margin-top: 2px; color: var(--workspace-muted); font-family: var(--sans, Arial, sans-serif); font-size: 9px; }
+.dictionary-detail { margin-top: 3px; }
+.dictionary-detail > p { color: var(--workspace-muted); font-size: 12px; line-height: 1.75; }
+.dictionary-source-warning { padding: 9px 11px; border-left: 2px solid #b27d3c; background: rgba(178, 125, 60, 0.08); }
+.dictionary-detail .dictionary-detail-definition { color: var(--workspace-ink); }
+.dictionary-related { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 15px; padding-top: 12px; border-top: 1px solid var(--workspace-line); color: var(--workspace-muted); font-size: 10px; }
+.dictionary-related button { padding: 5px 8px; border: 1px solid var(--workspace-line); background: transparent; color: var(--knowledge-accent); font: inherit; cursor: pointer; }
+.dictionary-admin-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dictionary-admin-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.dictionary-source-gaps { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px 16px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-source-gaps strong { color: var(--workspace-ink); }
+.dictionary-source-gaps button { border: 0; background: transparent; color: var(--knowledge-accent); font: inherit; font-size: 10px; text-decoration: underline; cursor: pointer; }
+.dictionary-editor-heading { align-items: center; margin-bottom: 14px; }
+.dictionary-editor-heading h3 { font-size: 23px; }
+.dictionary-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.dictionary-editor-grid .workspace-field { display: grid; gap: 6px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-editor-grid input,
+.dictionary-editor-grid textarea,
+.dictionary-editor-grid select { width: 100%; min-width: 0; min-height: 39px; padding: 9px 10px; border: 1px solid var(--workspace-line); border-radius: 0; background: var(--workspace-paper, #fbfaf7); color: var(--workspace-ink); font: inherit; font-size: 11px; }
+.dictionary-editor-grid textarea { resize: vertical; }
+.dictionary-editor-wide { grid-column: 1 / -1; }
+.dictionary-editor-actions { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 13px; }
+.dictionary-editor-actions p { margin: 0; color: var(--workspace-muted); font-size: 10px; line-height: 1.6; }
+
+.knowledge-filters,
+.knowledge-panel-heading,
+.knowledge-term-title,
+.knowledge-action-row,
+.knowledge-search-form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.knowledge-filters { align-items: stretch; margin-bottom: 16px; }
+.knowledge-filters .dictionary-search { flex: 1 1 auto; margin: 0; }
+
+.knowledge-select,
+.knowledge-panel .workspace-field {
+  display: grid;
+  gap: 7px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  letter-spacing: 0.35px;
+}
+
+.knowledge-select { min-width: 180px; }
+.knowledge-select select,
+.knowledge-panel .workspace-field input,
+.knowledge-panel .workspace-field textarea,
+.knowledge-panel .workspace-field select {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 0;
+  background: #fffdfa;
+  color: var(--workspace-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.knowledge-panel .workspace-field textarea { min-height: 150px; resize: vertical; }
+.knowledge-panel .workspace-field input:focus,
+.knowledge-panel .workspace-field textarea:focus,
+.knowledge-panel .workspace-field select:focus,
+.knowledge-select select:focus { border-color: #b4874f; outline: 2px solid rgba(180, 135, 79, 0.15); }
+
+.knowledge-term-grid,
+.knowledge-results { display: grid; gap: 12px; }
+.knowledge-term { min-width: 0; padding: 19px; }
+.knowledge-term h3,
+.knowledge-result h3,
+.knowledge-panel h3,
+.knowledge-daily h3,
+.knowledge-translation h3 {
+  margin: 7px 0;
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 22px;
+  font-weight: 400;
+}
+
+.knowledge-term p,
+.knowledge-result p,
+.knowledge-panel p,
+.knowledge-daily p,
+.knowledge-translation p {
+  color: var(--workspace-muted);
+  font-size: 12px;
+  line-height: 1.75;
+}
+
+.knowledge-term-title { align-items: flex-start; }
+.knowledge-term-title .secondary-button { flex: 0 0 auto; }
+.knowledge-badge {
+  display: inline-block;
+  padding: 4px 7px;
+  border: 1px solid var(--workspace-line);
+  color: var(--knowledge-accent);
+  font-size: 9px;
+  letter-spacing: 0.45px;
+  text-transform: capitalize;
+}
+
+.knowledge-hindi {
+  color: var(--workspace-ink) !important;
+  font-family: 'Noto Sans Devanagari', 'Nirmala UI', sans-serif;
+  font-size: 17px !important;
+}
+
+.knowledge-hindi span {
+  margin-left: 9px;
+  color: var(--workspace-muted);
+  font-family: var(--sans, Arial, sans-serif);
+  font-size: 11px;
+}
+
+.knowledge-term details { margin-top: 11px; border-top: 1px solid var(--workspace-line); }
+.knowledge-term summary { padding: 11px 0 4px; color: var(--knowledge-accent); font-size: 11px; cursor: pointer; }
+.knowledge-term details p { margin: 8px 0; }
+.knowledge-verified { display: block; margin-top: 10px; color: var(--workspace-muted); font-size: 10px; }
+.knowledge-sources { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 13px; margin-top: 11px; font-size: 10px; }
+.knowledge-sources strong { color: var(--workspace-muted); }
+.knowledge-sources a,
+.knowledge-source-link { color: var(--knowledge-accent); text-decoration: underline; text-underline-offset: 2px; }
+
+.knowledge-section { display: grid; gap: 15px; }
+.knowledge-panel { min-width: 0; padding: 21px; }
+.knowledge-panel h3 { margin: 5px 0 9px; }
+.knowledge-panel-heading { align-items: flex-start; }
+.knowledge-panel-heading .secondary-button { flex: 0 0 auto; }
+.knowledge-action-row { margin-top: 10px; }
+.knowledge-action-row small { color: var(--workspace-muted); font-size: 10px; }
+.knowledge-consent { display: flex; align-items: flex-start; gap: 8px; margin-top: 16px; color: var(--workspace-muted); font-size: 10px; line-height: 1.6; }
+.knowledge-consent input { margin-top: 2px; accent-color: #94734b; }
+.knowledge-translation { padding: 21px; }
+.knowledge-translation h3 { font-size: clamp(23px, 3vw, 32px); }
+.knowledge-translation-note { font-style: italic; }
+.knowledge-state,
+.knowledge-result { padding: 17px 19px; }
+.knowledge-result h3 { margin-top: 0; }
+.knowledge-pagination { display: flex; align-items: center; justify-content: center; gap: 13px; margin-top: 15px; }
+.knowledge-pagination > span { color: var(--workspace-muted); font-size: 10px; }
+.knowledge-metadata { display: flex; flex-wrap: wrap; gap: 6px 15px; margin: 12px 0; }
+.knowledge-metadata div { display: flex; gap: 5px; font-size: 10px; }
+.knowledge-metadata dt { color: var(--workspace-muted); }
+.knowledge-metadata dd { margin: 0; color: var(--workspace-ink); }
+.knowledge-source-link { display: inline-block; margin-top: 5px; font-size: 11px; }
+.knowledge-search-form { align-items: flex-end; margin-top: 16px; }
+.knowledge-search-form .workspace-field { flex: 1 1 auto; }
+.knowledge-search-form .compact-button { flex: 0 0 auto; }
+.knowledge-provision-tool { margin-top: 18px; border-top: 1px solid var(--workspace-line); }
+.knowledge-provision-tool summary { padding: 13px 0 3px; color: var(--knowledge-accent); font-size: 11px; cursor: pointer; }
+.knowledge-provision { padding: 20px; }
+.knowledge-provision h3 { margin: 6px 0; color: var(--workspace-ink); font-family: var(--serif); font-size: 22px; font-weight: 400; }
+.knowledge-provision h4 { margin: 12px 0; color: var(--workspace-ink); font-family: var(--serif); font-size: 17px; font-weight: 400; }
+.knowledge-provision-text { white-space: pre-wrap; }
+.knowledge-provision-text,
+.legal-review-page pre { max-width: 100%; overflow: auto; color: var(--workspace-ink); font: inherit; font-size: 12px; line-height: 1.7; }
+.knowledge-classification { margin-top: 14px !important; padding: 12px; border: 1px solid var(--workspace-line); }
+.knowledge-related-cases { margin-top: 20px; }
+.knowledge-related-cases > h4 { margin-bottom: 10px; }
+.legal-candidate { width: 100%; text-align: left; cursor: pointer; }
+.legal-candidate:hover,
+.legal-candidate.is-active { border-color: #b4874f; outline: 1px solid rgba(180, 135, 79, 0.2); }
+.legal-review-actions { flex-wrap: wrap; justify-content: flex-start; }
+.legal-review-page .workspace-field { margin-top: 14px; }
+.legal-diff { margin: 14px 0; padding: 12px; border: 1px solid var(--workspace-line); overflow-wrap: anywhere; white-space: pre-wrap; color: var(--workspace-ink); font: inherit; font-size: 12px; line-height: 1.7; }
+.legal-diff p { margin: 8px 0; }
+.legal-diff del { background: #f7dedb; color: #7a231d; text-decoration: line-through; }
+.legal-diff ins { background: #dcefe0; color: #1d5a31; text-decoration: none; }
+.legal-diff small { display: block; margin-top: 9px; color: var(--workspace-muted); }
+.legal-education-summary { margin: 12px 0; padding: 14px; border-color: var(--workspace-line); }
+.legal-education-summary strong { color: var(--knowledge-accent); font-size: 11px; }
+.knowledge-provision dl { display: grid; gap: 11px; margin: 16px 0 0; }
+.knowledge-provision dl div { display: grid; grid-template-columns: minmax(100px, 0.35fr) minmax(0, 1fr); gap: 12px; padding-top: 10px; border-top: 1px solid var(--workspace-line); }
+.knowledge-provision dt { color: var(--knowledge-accent); font-size: 10px; font-weight: 600; text-transform: capitalize; }
+.knowledge-provision dd { min-width: 0; margin: 0; color: var(--workspace-muted); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+.knowledge-case-form { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(90px, 0.55fr) minmax(150px, 0.8fr) auto; }
+.knowledge-daily { padding: 22px; border-left: 3px solid #b4874f; }
+.knowledge-daily h3 { font-size: 30px; }
+.knowledge-learning-layout { display: grid; grid-template-columns: minmax(190px, 0.8fr) minmax(0, 2fr); align-items: start; gap: 18px; }
+.knowledge-learning-layout > div > h3,
+.knowledge-lesson-list > h3 { margin: 0 0 10px; color: var(--workspace-ink); font-family: var(--serif); font-size: 19px; font-weight: 400; }
+.knowledge-lesson-list { display: grid; align-content: start; gap: 7px; }
+.knowledge-lesson-choice { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--workspace-line); background: transparent; color: var(--workspace-ink); text-align: left; cursor: pointer; }
+.knowledge-lesson-choice:hover,
+.knowledge-lesson-choice.is-active { border-color: #b4874f; background: rgba(180, 135, 79, 0.08); }
+.knowledge-lesson-choice span { color: var(--workspace-muted); font-size: 9px; text-transform: capitalize; }
+.knowledge-lesson-choice strong { font-family: var(--serif); font-size: 13px; font-weight: 500; }
+.knowledge-example { margin: 15px 0; padding: 12px 14px; border-left: 2px solid #b4874f; background: rgba(180, 135, 79, 0.07); }
+.knowledge-example strong { color: var(--knowledge-accent); font-size: 10px; }
+.knowledge-example p:last-child { margin-bottom: 0; }
+.knowledge-quiz { display: grid; gap: 12px; margin: 20px 0; }
+.knowledge-quiz h4 { margin: 0; color: var(--workspace-ink); font-family: var(--serif); font-size: 17px; font-weight: 400; }
+.knowledge-quiz fieldset { display: grid; gap: 8px; margin: 0; padding: 12px; border: 1px solid var(--workspace-line); }
+.knowledge-quiz legend { padding: 0 5px; color: var(--workspace-ink); font-size: 12px; }
+.knowledge-quiz label { display: flex; align-items: flex-start; gap: 8px; color: var(--workspace-muted); font-size: 11px; line-height: 1.5; }
+.knowledge-quiz input { margin-top: 2px; accent-color: #94734b; }
+.knowledge-quiz-result { margin: 10px 0 16px; padding: 12px; border: 1px solid var(--workspace-line); color: var(--workspace-muted); font-size: 11px; line-height: 1.6; }
+.knowledge-quiz-result strong { color: var(--knowledge-accent); }
+.knowledge-remove { display: block; margin: 3px 0 12px; padding: 4px 0; border: 0; background: transparent; color: var(--knowledge-accent); font-size: 10px; text-decoration: underline; cursor: pointer; }
+
+@media (max-width: 760px) {
+  .knowledge-case-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .knowledge-case-form .compact-button { min-height: 42px; }
+}
+
+@media (max-width: 620px) {
+  .knowledge-tabs { margin-right: -2px; }
+  .knowledge-filters,
+  .knowledge-panel-heading,
+  .knowledge-search-form { align-items: stretch; flex-direction: column; }
+  .knowledge-filters .knowledge-select { min-width: 0; }
+  .knowledge-panel-heading { gap: 10px; }
+  .knowledge-panel-heading .secondary-button { align-self: flex-start; }
+  .knowledge-panel { padding: 16px; }
+  .knowledge-term { padding: 15px; }
+  .knowledge-search-form .compact-button { width: 100%; }
+  .knowledge-case-form { display: flex; }
+  .knowledge-learning-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+:root[data-theme='dark'] .knowledge-tabs button:hover,
+:root[data-theme='dark'] .knowledge-tabs button.is-active {
+  border-color: #5a4a13;
+  background: #171717;
+  color: #f3d34e;
+}
+
+:root[data-theme='dark'] .knowledge-select select,
+:root[data-theme='dark'] .knowledge-panel .workspace-field input,
+:root[data-theme='dark'] .knowledge-panel .workspace-field textarea,
+:root[data-theme='dark'] .knowledge-panel .workspace-field select,
+:root[data-theme='dark'] .knowledge-lesson-choice {
+  border-color: #403a24;
+  background: #171717;
+  color: #f5f0d7;
+}
+
+.court-directory {
+  display: grid;
+  gap: 16px;
+}
+
+.court-directory-note {
+  margin: 0;
+  padding: 13px 15px;
+  border-left: 3px solid var(--workspace-gold);
+  background: var(--workspace-paper);
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.court-directory-controls {
+  display: grid;
+  gap: 13px;
+}
+
+.court-directory-search {
+  width: 100%;
+  margin: 0;
+}
+
+.court-directory-search input {
+  min-width: 0;
+}
+
+.court-region-filters {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 0 0 5px;
+  scrollbar-width: thin;
+}
+
+.court-region-filters button {
+  min-height: 36px;
+  flex: 0 0 auto;
+  padding: 0 11px;
+  border: 1px solid var(--workspace-line);
+  background: transparent;
+  color: var(--workspace-muted);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.court-region-filters button:hover,
+.court-region-filters button.is-active {
+  border-color: var(--workspace-gold);
+  background: var(--workspace-paper);
+  color: var(--knowledge-accent);
+}
+
+.court-region-filters button:focus-visible,
+.court-service a:focus-visible {
+  outline: 2px solid var(--workspace-gold);
+  outline-offset: 2px;
+}
+
+.court-state-select {
+  max-width: 360px;
+}
+
+.court-directory-count {
+  margin: 0;
+  color: var(--workspace-muted);
+  font-size: 10px;
+}
+
+.court-directory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  align-items: start;
+  gap: 13px;
+}
+
+.court-card {
+  min-width: 0;
+  padding: 17px;
+}
+
+.court-card-heading h3 {
+  margin: 8px 0 10px;
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.court-card-details {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--workspace-line);
+}
+
+.court-card-details dt,
+.court-service dt {
+  color: var(--knowledge-accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.35px;
+  text-transform: uppercase;
+}
+
+.court-card-details dd {
+  margin: 3px 0 0;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.court-services {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.court-service {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.8fr) minmax(0, 1.2fr);
+  gap: 10px;
+  align-items: start;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--workspace-line);
+}
+
+.court-service:last-child {
+  border-bottom: 0;
+}
+
+.court-service dt {
+  padding-top: 4px;
+}
+
+.court-service dd {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+}
+
+.court-service a {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 1px solid var(--workspace-line);
+  color: var(--knowledge-accent);
+  font-size: 10px;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.court-service a:hover {
+  border-color: var(--workspace-gold);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.court-service a span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.court-service-arrow {
+  flex: 0 0 auto;
+}
+
+.court-service-unavailable {
+  color: var(--workspace-muted);
+  font-size: 10px;
+  font-style: italic;
+}
+
+.court-directory-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 28px 18px;
+  text-align: center;
+}
+
+.court-directory-empty strong {
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 400;
+}
+
+.court-directory-empty span,
+.court-directory-sources {
+  color: var(--workspace-muted);
+  font-size: 10px;
+  line-height: 1.65;
+}
+
+.court-directory-sources {
+  margin: 0;
+}
+
+.court-directory-sources a {
+  color: var(--knowledge-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+:root[data-theme='dark'] .court-directory-note,
+:root[data-theme='dark'] .court-region-filters button:hover,
+:root[data-theme='dark'] .court-region-filters button.is-active {
+  background: #171717;
+}
+
+@media (max-width: 620px) {
+  .court-card {
+    padding: 14px;
+  }
+
+  .court-service {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+
+  .court-directory-sources {
+    font-size: 9px;
+  }
+}
+
+:root[data-theme='dark'] .knowledge-term h3,
+:root[data-theme='dark'] .knowledge-result h3,
+:root[data-theme='dark'] .knowledge-panel h3,
+:root[data-theme='dark'] .knowledge-daily h3,
+:root[data-theme='dark'] .knowledge-translation h3,
+:root[data-theme='dark'] .knowledge-quiz h4,
+:root[data-theme='dark'] .knowledge-learning-layout > div > h3,
+:root[data-theme='dark'] .knowledge-lesson-list > h3 {
+  color: #f5f0d7;
+}
+
+:root[data-theme='dark'] .knowledge-term summary,
+:root[data-theme='dark'] .knowledge-sources a,
+:root[data-theme='dark'] .knowledge-source-link,
+:root[data-theme='dark'] .knowledge-remove {
+  color: #f3d34e;
+}
+
+:root[data-theme='dark'] .knowledge-example,
+:root[data-theme='dark'] .knowledge-lesson-choice:hover,
+:root[data-theme='dark'] .knowledge-lesson-choice.is-active {
+  border-color: #5a4a13;
+  background: #211b0b;
+}
+
+:root[data-theme='dark'] .knowledge-term details,
+:root[data-theme='dark'] .knowledge-quiz fieldset,
+:root[data-theme='dark'] .knowledge-quiz-result {
+  border-color: #39331d;
+}
+
+:root[data-theme='dark'] .knowledge-metadata dd,
+:root[data-theme='dark'] .knowledge-provision h3 {
+  color: #f5f0d7;
+}
+
+:root[data-theme='dark'] .knowledge-provision h4 {
+  color: #f3d34e;
+}
+
+:root[data-theme='dark'] .knowledge-provision-tool,
+:root[data-theme='dark'] .knowledge-provision dl div,
+:root[data-theme='dark'] .knowledge-classification {
+  border-color: #39331d;
+}
+
+:root[data-theme='dark'] .knowledge-provision-tool summary,
+:root[data-theme='dark'] .knowledge-provision dt {
+  color: #f3d34e;
+}
+
+:root[data-theme='dark'] .dictionary-intro h3,
+:root[data-theme='dark'] .dictionary-word-heading h3,
+:root[data-theme='dark'] .dictionary-detail h3,
+:root[data-theme='dark'] .dictionary-editor h3,
+:root[data-theme='dark'] .dictionary-empty-hint strong {
+  color: #f5f0d7;
+}
+
+:root[data-theme='dark'] .dictionary-source-gaps strong { color: #f5f0d7; }
+
+:root[data-theme='dark'] .dictionary-reference-links a,
+:root[data-theme='dark'] .dictionary-attribution a,
+:root[data-theme='dark'] .dictionary-read-link,
+:root[data-theme='dark'] .text-button {
+  color: #f3d34e;
+}
+
+@media (max-width: 620px) {
+  .dictionary-lookup-form,
+  .dictionary-editor-actions { align-items: stretch; flex-direction: column; }
+  .dictionary-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .dictionary-editor-wide { grid-column: auto; }
+  .dictionary-admin-actions { align-items: stretch; flex-direction: column; }
+  .dictionary-admin-actions > div { flex-direction: column; }
+  .dictionary-word-heading { flex-wrap: wrap; }
+  .dictionary-audio-list { align-items: flex-start; flex-direction: column; }
+}

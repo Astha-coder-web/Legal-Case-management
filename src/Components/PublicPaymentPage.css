@@ -1,0 +1,78 @@
+.public-payment-page { --public-ink: #243137; --public-muted: #838986; --public-line: #e9e5de; --public-gold: #ad8049; min-height: 100vh; padding: 0 clamp(20px, 6vw, 84px); background: radial-gradient(ellipse at 90% 0%, rgba(215,194,159,.13), transparent 38%), #fbfaf7; color: var(--public-ink); }
+.public-payment-top { display: flex; min-height: 78px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--public-line); }
+.public-payment-brand { display: inline-flex; align-items: center; gap: 5px; color: #243137; font-family: var(--serif); font-size: 17px; font-weight: 600; text-decoration: none; }
+.public-payment-brand > span:last-child { margin-left: -5px; font-weight: 400; }
+.public-brand-mark { display: grid; width: 25px; height: 25px; margin-right: 5px; place-items: center; background: #1d2a30; color: #f5eee1; font-family: var(--serif); font-size: 16px; }
+.public-secure-note { display: inline-flex; align-items: center; gap: 7px; color: #787e7a; font-size: 10px; letter-spacing: .5px; text-transform: uppercase; }
+.public-secure-note i { font-size: 15px; font-style: normal; }
+.public-payment-layout { display: grid; width: min(100%, 1000px); grid-template-columns: minmax(0, 1.65fr) minmax(235px, .75fr); gap: clamp(25px, 5vw, 65px); margin: 0 auto; padding: 54px 0 60px; }
+.public-payment-main { min-width: 0; }
+.public-invoice-title { margin-bottom: 22px; }
+.public-invoice-title h1 { margin: 8px 0 6px; font-family: var(--serif); font-size: clamp(28px, 4vw, 39px); font-weight: 400; letter-spacing: -1px; }
+.public-invoice-title h1 em { color: var(--public-gold); font-style: normal; }
+.public-invoice-title p { margin: 0; color: var(--public-muted); font-size: 12px; }
+.public-payment-card { padding: clamp(20px, 4vw, 34px); border: 1px solid var(--public-line); background: rgba(255,255,255,.88); box-shadow: 0 11px 35px rgba(37,41,39,.035); }
+.public-invoice-parties { display: grid; grid-template-columns: 1.3fr .7fr; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--public-line); }
+.public-invoice-parties > div, .public-invoice-description { display: grid; align-content: start; gap: 6px; }
+.public-invoice-parties span, .public-invoice-description > span { color: var(--public-muted); font-size: 9px; letter-spacing: .8px; text-transform: uppercase; }
+.public-invoice-parties strong, .public-invoice-description strong { color: #303c41; font-size: 12px; font-weight: 600; }
+.public-invoice-parties small { color: #888d88; font-size: 10px; }
+.public-invoice-description { padding: 19px 0; border-bottom: 1px solid var(--public-line); }
+.public-invoice-description strong { font-size: 13px; }
+.public-invoice-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; color: #6d7571; font-size: 11px; }
+.public-invoice-total { margin-top: 5px; padding-top: 15px; border-top: 1px solid var(--public-line); color: #394448; }
+.public-invoice-balance { margin-top: 5px; padding: 15px 13px; background: #f7f4ee; color: #344147; font-size: 13px; }
+.public-invoice-balance strong:last-child { color: #936d3e; font-family: var(--serif); font-size: 18px; }
+.public-invoice-actions { display: flex; gap: 10px; margin-top: 20px; }
+.public-outline-button, .public-pay-button { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid #d9d3c9; background: transparent; color: #5d6663; font-size: 11px; cursor: pointer; }
+.public-pay-button { flex: 1; border-color: #1e2d33; background: #1e2d33; color: #fff; font-weight: 600; }
+.public-pay-button:hover { background: #304249; }
+.public-pay-button:disabled { opacity: .65; cursor: wait; }
+.public-provider-note { display: flex; gap: 9px; margin-top: 16px; padding: 12px; border: 1px solid #eee7db; background: #fcfaf5; }
+.public-provider-icon { display: grid; flex: 0 0 16px; width: 16px; height: 16px; place-items: center; border: 1px solid #b99a69; border-radius: 50%; color: #987646; font-size: 10px; }
+.public-provider-note p { margin: 0; color: #777a73; font-size: 10px; line-height: 1.55; }
+.public-notice, .public-error { margin-top: 13px; padding: 11px 12px; border: 1px solid #dce9d8; background: #f3f8f0; color: #547051; font-size: 10px; line-height: 1.5; }
+.public-error { border-color: #edd8d1; background: #fbf4f1; color: #955b4c; }
+.public-receipts { margin-top: 22px; }
+.public-receipts h2 { margin: 0 0 10px; font-family: var(--serif); font-size: 19px; font-weight: 500; }
+.public-receipts article { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 13px; border: 1px solid var(--public-line); background: rgba(255,255,255,.7); }
+.public-receipts article + article { border-top: 0; }
+.public-receipts article > div { display: flex; align-items: center; gap: 12px; }
+.public-receipts article strong { color: #3f5940; font-size: 11px; }
+.public-receipts article span { color: var(--public-muted); font-size: 10px; }
+.public-receipts .public-outline-button { min-height: 33px; padding: 0 10px; font-size: 9px; }
+.public-payment-side { align-self: start; margin-top: 94px; padding: 22px 19px; border: 1px solid var(--public-line); background: rgba(255,255,255,.55); }
+.public-side-lock { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid #e6ddcf; border-radius: 50%; color: #ac8555; font-size: 18px; }
+.public-payment-side h2 { margin: 14px 0 8px; font-family: var(--serif); font-size: 19px; font-weight: 500; line-height: 1.3; }
+.public-payment-side p { margin: 0; color: var(--public-muted); font-size: 10px; line-height: 1.65; }
+.public-side-rule { height: 1px; margin: 18px 0; background: var(--public-line); }
+.public-payment-side > span, .public-payment-side > strong, .public-payment-side > small { display: block; }
+.public-payment-side > span { margin-bottom: 6px; color: var(--public-muted); font-size: 9px; }
+.public-payment-side > strong { color: #394448; font-size: 11px; }
+.public-payment-side > small { margin-top: 16px; color: #969991; font-size: 9px; line-height: 1.5; }
+.public-payment-footer { display: flex; justify-content: space-between; gap: 12px; padding: 17px 0; border-top: 1px solid var(--public-line); color: #999a94; font-size: 9px; }
+.public-loading { width: min(100%, 700px); margin: 80px auto; color: var(--public-muted); text-align: center; }
+.public-payment-error { width: min(100%, 600px); margin: 80px auto; text-align: center; }
+.public-payment-error h1 { margin: 9px 0; font-family: var(--serif); font-size: 29px; font-weight: 500; }
+.public-payment-error p { color: var(--public-muted); font-size: 11px; }
+.public-payment-error a { display: inline-block; margin-top: 10px; color: #8a683d; font-size: 11px; }
+@media (max-width: 760px) { .public-payment-layout { grid-template-columns: 1fr; gap: 15px; padding-top: 34px; } .public-payment-side { margin-top: 0; } }
+@media (max-width: 480px) { .public-payment-page { padding: 0 15px; } .public-invoice-parties { grid-template-columns: 1fr 1fr; } .public-invoice-actions { flex-direction: column; } .public-outline-button, .public-pay-button { width: 100%; } .public-payment-footer { flex-direction: column; } }
+
+:root[data-theme='dark'] .public-payment-page { --public-ink: #f5f0d7; --public-muted: #b9b398; --public-line: #39331d; --public-gold: #f3c915; background: radial-gradient(ellipse at 90% 0%, rgba(243,201,21,.07), transparent 38%), #090909; color: #f5f0d7; }
+:root[data-theme='dark'] .public-payment-brand,
+:root[data-theme='dark'] .public-invoice-title h1,
+:root[data-theme='dark'] .public-invoice-parties strong,
+:root[data-theme='dark'] .public-invoice-description strong,
+:root[data-theme='dark'] .public-invoice-total,
+:root[data-theme='dark'] .public-payment-side h2,
+:root[data-theme='dark'] .public-payment-side > strong,
+:root[data-theme='dark'] .public-receipts h2 { color: #f5f0d7; }
+:root[data-theme='dark'] .public-payment-card,
+:root[data-theme='dark'] .public-payment-side,
+:root[data-theme='dark'] .public-receipts article { border-color: #39331d; background: #111; }
+:root[data-theme='dark'] .public-invoice-balance,
+:root[data-theme='dark'] .public-provider-note { border-color: #51451b; background: #19170f; color: #f0e7bb; }
+:root[data-theme='dark'] .public-invoice-balance strong:last-child { color: #f3c915; }
+:root[data-theme='dark'] .public-outline-button { border-color: #51451b; background: #171717; color: #e4dfc7; }
+:root[data-theme='dark'] .public-payment-footer { border-color: #39331d; }
