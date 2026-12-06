@@ -1331,7 +1331,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             raise HTTPException(status_code=404, detail="Expense not found")
         await _record_audit(database, user["_id"], "expense_voided", object_id)
 
-    @router.get("/api/payments/{payment_id}")
+    @router.get("/api/payments/transactions/{payment_id}")
     async def get_payment(
         payment_id: str,
         user: dict[str, Any] = user_dependency,

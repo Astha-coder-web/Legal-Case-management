@@ -1,5 +1,3 @@
-import { useLocation, useNavigate } from 'react-router-dom'
-
 const navigation = [
   { id: 'overview', label: 'Overview', icon: '○' },
   { id: 'create-case', label: 'Create new case', icon: '+' },
@@ -13,6 +11,9 @@ const navigation = [
 ]
 
 export default function Sidebar({ page, onNavigate, isAdmin = false }) {
+  const activeId = page
+  const handleClick = (item) => onNavigate(item.id)
+
   return (
     <aside className="workspace-sidebar">
       <span className="sidebar-label">WORKSPACE</span>

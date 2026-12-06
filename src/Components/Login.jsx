@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../Auth/useAuth.js'
 
 function Login() {
   const { user, notice, error, busy, login, showSignup } = useAuth()
+  const [showPassword, setShowPassword] = useState(false)
 
   function handleSubmit(event) {
     event.preventDefault()

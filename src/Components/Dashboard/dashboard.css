@@ -1902,6 +1902,172 @@
   .case-usage-progress { order: 3; flex-basis: 100%; }
 }
 
+.case-billing-backdrop {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 1rem;
+  background: rgba(15, 20, 23, .62);
+  backdrop-filter: blur(5px);
+}
+.case-billing-dialog {
+  position: relative;
+  width: min(100%, 560px);
+  max-height: min(92vh, 850px);
+  overflow: auto;
+  padding: clamp(1.25rem, 4vw, 2.35rem);
+  border: 1px solid var(--line, #e6e1d7);
+  border-radius: 20px;
+  background: var(--surface, #fff);
+  color: var(--ink, #242a28);
+  box-shadow: 0 24px 90px rgba(0, 0, 0, .24);
+}
+.case-billing-close {
+  position: absolute;
+  top: .8rem;
+  right: .9rem;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--line, #e6e1d7);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted, #727876);
+  font-size: 1.3rem;
+  cursor: pointer;
+}
+.case-billing-brand {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  padding: 0 2rem 1.1rem 0;
+  border-bottom: 1px solid var(--line, #e6e1d7);
+  font-family: var(--serif, Georgia, serif);
+  font-size: 1.2rem;
+  font-weight: 650;
+}
+.case-billing-brand > span:nth-child(2) > span { font-weight: 400; }
+.case-billing-brand-mark {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  place-items: center;
+  border: 1px solid var(--accent, #a77c49);
+  color: var(--accent, #a77c49);
+  font-family: var(--serif, Georgia, serif);
+}
+.case-billing-secure {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin-left: auto;
+  color: var(--muted, #727876);
+  font: 650 .62rem/1.2 var(--sans, sans-serif);
+  letter-spacing: .09em;
+}
+.case-billing-secure span { color: var(--accent, #a77c49); font-size: .9rem; }
+.case-billing-intro { padding: 1.45rem 0 1.15rem; }
+.case-billing-intro .eyebrow { font-size: .65rem; }
+.case-billing-intro h2 {
+  max-width: 440px;
+  margin: .55rem 0 .45rem;
+  font-family: var(--serif, Georgia, serif);
+  font-size: clamp(1.75rem, 5vw, 2.3rem);
+  font-weight: 500;
+  letter-spacing: -.035em;
+  line-height: 1.12;
+}
+.case-billing-intro p,
+.case-billing-case-note {
+  margin: 0;
+  color: var(--muted, #727876);
+  font-size: .9rem;
+  line-height: 1.6;
+}
+.case-billing-plan {
+  padding: 1rem 1.05rem;
+  border: 1px solid var(--line, #e6e1d7);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface, #fff) 92%, var(--accent, #a77c49));
+}
+.case-billing-plan-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.case-billing-plan-heading > div { display: grid; gap: .35rem; min-width: 0; }
+.case-billing-plan-label {
+  color: var(--muted, #727876);
+  font-size: .62rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+}
+.case-billing-plan-heading strong { overflow-wrap: anywhere; font-size: .95rem; }
+.case-billing-plan-icon {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(167, 124, 73, .12);
+  color: var(--accent, #a77c49);
+  font-family: var(--serif, Georgia, serif);
+  font-size: 1.2rem;
+}
+.case-billing-price {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .65rem;
+  margin: .9rem 0 .45rem;
+  font-family: var(--serif, Georgia, serif);
+  font-size: 2rem;
+  font-weight: 600;
+}
+.case-billing-price span { color: var(--muted, #727876); font: 400 .77rem/1.4 var(--sans, sans-serif); }
+.case-billing-config-note { margin: .8rem 0 0; color: #96653c; font-size: .83rem; line-height: 1.5; }
+.case-billing-case-note { margin-top: .6rem; font-size: .78rem; }
+.case-billing-benefits { display: grid; gap: .6rem; margin: 1.15rem 0; padding: 0; list-style: none; }
+.case-billing-benefits li { display: flex; gap: .6rem; color: var(--muted, #727876); font-size: .83rem; line-height: 1.45; }
+.case-billing-benefits li span { color: var(--accent, #a77c49); font-weight: 750; }
+.case-billing-actions { display: flex; gap: .7rem; margin-top: 1.1rem; }
+.case-billing-actions > button { min-height: 2.8rem; }
+.case-billing-upgrade { display: inline-flex; flex: 1; align-items: center; justify-content: center; gap: .55rem; }
+.case-billing-footnote {
+  display: flex;
+  justify-content: center;
+  gap: .4rem;
+  margin: .9rem 0 0;
+  color: var(--muted, #727876);
+  font-size: .68rem;
+  line-height: 1.5;
+  text-align: center;
+}
+.case-billing-footnote span { color: var(--accent, #a77c49); }
+.case-billing-success-view { padding: 1.3rem 0 .35rem; text-align: center; }
+.case-billing-success-mark {
+  display: grid;
+  width: 3.2rem;
+  height: 3.2rem;
+  margin: 0 auto 1rem;
+  place-items: center;
+  border-radius: 50%;
+  background: #e8f1e7;
+  color: #4c7651;
+  font-size: 1.5rem;
+}
+.case-billing-success-view h2 { margin: .55rem 0; font-family: var(--serif, Georgia, serif); font-size: 2rem; font-weight: 500; }
+.case-billing-success-view p { color: var(--muted, #727876); line-height: 1.6; }
+.case-billing-success-view .case-billing-actions { justify-content: center; flex-wrap: wrap; }
+.case-billing-success { color: #4c7651; font-size: .84rem; }
+
+@media (max-width: 520px) {
+  .case-billing-backdrop { align-items: end; padding: .5rem; }
+  .case-billing-dialog { max-height: 94vh; padding: 1.2rem; border-radius: 16px; }
+  .case-billing-secure { font-size: .54rem; }
+  .case-billing-actions { flex-direction: column-reverse; }
+  .case-billing-actions > button { width: 100%; }
+}
+
 /* ── Phase 1 additions ─────────────────────────────────────── */
 
 .workspace-success {

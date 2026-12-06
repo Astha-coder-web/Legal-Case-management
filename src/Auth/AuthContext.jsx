@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import AuthContext from './authContextValue.js'
 import { authRequest } from './authApi.js'
+
+function dashboardPath(page) {
+  return page === 'overview' || page === 'dashboard'
+    ? '/dashboard'
+    : `/dashboard/${page}`
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
@@ -8,41 +15,30 @@ export function AuthProvider({ children }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [isCheckingSession, setIsCheckingSession] = useState(true)
+  const navigate = useNavigate()
+  const location = useLocation()
+  const page = location.pathname.startsWith('/dashboard')
+    ? 'dashboard'
+    : location.pathname === '/register' ? 'signup' : 'login'
 
-  // On mount: restore session from the existing access cookie
+  const setPage = useCallback((target) => {
+    if (target === 'login') navigate('/login')
+    else if (target === 'signup') navigate('/register')
+    else navigate(dashboardPath(target))
+  }, [navigate])
+
+  const clearMessages = useCallback(() => {
+    setError('')
+    setNotice('')
+  }, [])
+
   useEffect(() => {
     let mounted = true
     async function restoreSession() {
-      let restoredUser
-      let lastError
-
-      try {
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          try {
-            restoredUser = await authRequest('/api/auth/me', {
-              signal: AbortSignal.timeout(5000),
-            })
-            lastError = null
-            break
-          } catch (sessionError) {
-            lastError = sessionError
-            const retryable = !sessionError.status || sessionError.status >= 500
-            if (!retryable || attempt === 2) break
-            await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)))
-          }
-        }
-
-        if (mounted && restoredUser) {
-          setUser(restoredUser)
-          setPage('dashboard')
-          setError('')
-        } else if (mounted && lastError?.status !== 401 && lastError) {
-          setError(lastError.message)
       try {
         const restoredUser = await authRequest('/api/auth/me')
         if (mounted) setUser(restoredUser)
       } catch (sessionError) {
-        // 401 is expected when not logged in — silence it
         if (mounted && sessionError.status !== 401) {
           setError(sessionError.message)
         }
@@ -77,38 +73,33 @@ export function AuthProvider({ children }) {
       window.removeEventListener('legalsmart:session-expired', handleExpiredSession)
       window.removeEventListener('legalsmart:session-ended', handleEndedSession)
     }
-  }, [])
+  }, [setPage])
 
   const login = useCallback(async ({ email, password, rememberMe = false }) => {
     setBusy(true)
-    setError('')
-    setNotice('')
+    clearMessages()
     try {
-      await authRequest('/api/auth/login', {
+      const authenticatedUser = await authRequest('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password, remember_me: rememberMe }),
       })
-      let authenticatedUser
-      try {
-        authenticatedUser = await authRequest('/api/auth/me')
-      } catch (sessionError) {
-        if (sessionError.status === 401) {
-          throw new Error('Sign-in completed, but the session could not be verified. Check your browser cookie settings and try again.')
-        }
-        throw sessionError
-      }
       setUser(authenticatedUser)
+      const from = location.state?.from
+      const destination = typeof from?.pathname === 'string'
+        && (from.pathname === '/dashboard' || from.pathname.startsWith('/dashboard/'))
+        ? `${from.pathname}${from.search || ''}${from.hash || ''}`
+        : '/dashboard'
+      navigate(destination, { replace: true })
     } catch (loginError) {
       setError(loginError.message)
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [clearMessages, location.state, navigate])
 
   const signup = useCallback(async ({ name, email, password }) => {
     setBusy(true)
-    setError('')
-    setNotice('')
+    clearMessages()
     try {
       await authRequest('/api/auth/signup', {
         method: 'POST',
@@ -120,37 +111,32 @@ export function AuthProvider({ children }) {
     } finally {
       setBusy(false)
     }
-  }, [])
+  }, [clearMessages])
 
   const logout = useCallback(async () => {
     setBusy(true)
-    setError('')
+    clearMessages()
     try {
       await authRequest('/api/auth/logout', { method: 'POST' })
-    } catch {
-      // Even on failure we clear local state so the user can re-authenticate
+      setNotice('You have signed out of LegalSmart.')
+    } catch (logoutError) {
+      setError(`You were signed out on this device, but the server could not revoke the session: ${logoutError.message}`)
     } finally {
       setUser(null)
-      setNotice('You have signed out of LegalSmart.')
+      navigate('/login', { replace: true })
       setBusy(false)
     }
-  }, [])
+  }, [clearMessages, navigate])
 
   const updateUser = useCallback((updates) => {
     setUser((current) => current ? { ...current, ...updates } : current)
   }, [])
-
-  const updateUser = useCallback((updates) => {
-    setUser((current) => current ? { ...current, ...updates } : current)
-  }, [])
-
-  const clearMessages = useCallback(() => {
-    setError('')
-    setNotice('')
-  }, [])
+  const showLogin = useCallback(() => setPage('login'), [setPage])
+  const showSignup = useCallback(() => setPage('signup'), [setPage])
 
   const value = useMemo(() => ({
     user,
+    page,
     notice,
     error,
     busy,
@@ -160,24 +146,14 @@ export function AuthProvider({ children }) {
     signup,
     logout,
     updateUser,
+    clearMessages,
+    setPage,
     showLogin,
     showSignup,
   }), [
-    page,
-    user,
-    notice,
-    error,
-    busy,
-    isCheckingSession,
-    login,
-    signup,
-    logout,
-    updateUser,
-    showLogin,
-    showSignup,
+    user, page, notice, error, busy, isCheckingSession, login, signup,
+    logout, updateUser, clearMessages, setPage, showLogin, showSignup,
   ])
-    clearMessages,
-  }), [user, notice, error, busy, isCheckingSession, login, signup, logout, clearMessages])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

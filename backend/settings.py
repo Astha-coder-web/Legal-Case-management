@@ -52,6 +52,8 @@ class ProfileUpdate(SettingsModel):
 
 class NotificationPreferences(SettingsModel):
     hearing_reminders_in_app: bool = True
+    push_hearing_reminders: bool = False
+    push_preview: Literal["private", "detailed"] = "private"
 
 
 class AppearancePreferences(SettingsModel):
@@ -183,6 +185,8 @@ async def _settings_document(database: Any, user: dict[str, Any]) -> dict[str, A
         "profile": await _profile_document(database, user),
         "notification_preferences": preferences.get("notification_preferences", {
             "hearing_reminders_in_app": True,
+            "push_hearing_reminders": False,
+            "push_preview": "private",
         }),
         "appearance_preferences": preferences.get("appearance_preferences", {"theme": "system"}),
         "appearance_configured": bool(preferences.get("appearance_preferences")),

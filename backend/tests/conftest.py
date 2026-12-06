@@ -73,6 +73,9 @@ class FakeCollection:
                 break
 
         if isinstance(expected, dict):
+            if "$exists" in expected:
+                exists = value is not None
+                return exists == expected["$exists"]
             if "$gt" in expected:
                 return value is not None and value > expected["$gt"]
             if "$gte" in expected:
@@ -98,22 +101,56 @@ class FakeCollection:
         self.documents.append(doc)
         return SimpleNamespace(inserted_id=doc["_id"])
 
-    async def update_one(self, query: dict, update: dict) -> SimpleNamespace:
+    @staticmethod
+    def _apply_update(document: dict, update: dict, *, inserting: bool = False) -> None:
+        for field, value in update.get("$set", {}).items():
+            document[field] = value
+        if inserting:
+            for field, value in update.get("$setOnInsert", {}).items():
+                document.setdefault(field, value)
+        for field, amount in update.get("$inc", {}).items():
+            document[field] = document.get(field, 0) + amount
+        for field, value in update.get("$addToSet", {}).items():
+            values = document.setdefault(field, [])
+            if value not in values:
+                values.append(value)
+
+    async def update_one(
+        self, query: dict, update: dict, upsert: bool = False
+    ) -> SimpleNamespace:
         for doc in self.documents:
             if all(self._match(doc, k, v) for k, v in query.items()):
-                if "$set" in update:
-                    doc.update(update["$set"])
-                return SimpleNamespace(modified_count=1)
-        return SimpleNamespace(modified_count=0)
+                self._apply_update(doc, update)
+                return SimpleNamespace(modified_count=1, matched_count=1, upserted_id=None)
+        if upsert:
+            doc = {
+                key: value
+                for key, value in query.items()
+                if not key.startswith("$") and not isinstance(value, dict)
+            }
+            self._apply_update(doc, update, inserting=True)
+            result = await self.insert_one(doc)
+            return SimpleNamespace(
+                modified_count=0,
+                matched_count=0,
+                upserted_id=result.inserted_id,
+            )
+        return SimpleNamespace(modified_count=0, matched_count=0, upserted_id=None)
+
+    async def find_one_and_update(
+        self, query: dict, update: dict, return_document: Any = None
+    ) -> dict | None:
+        for doc in self.documents:
+            if all(self._match(doc, key, value) for key, value in query.items()):
+                self._apply_update(doc, update)
+                return doc
+        return None
 
     async def update_many(self, query: dict, update: dict) -> SimpleNamespace:
         count = 0
         for doc in self.documents:
             if all(self._match(doc, k, v) for k, v in query.items()):
-                if "$set" in update:
-                    doc.update(update["$set"])
-                if "$setOnInsert" in update:
-                    pass  # only on upsert
+                self._apply_update(doc, update)
                 count += 1
         return SimpleNamespace(modified_count=count)
 
@@ -249,6 +286,11 @@ class FakeDatabase:
         self.attachments     = FakeCollection()
         self.webhook_events  = FakeCollection(unique_field="event_id")
         self.audit_log       = FakeCollection()
+        self.user_preferences = FakeCollection(unique_field="user_id")
+        self.organization_settings = FakeCollection(unique_field="organization_key")
+        self.security_audit = FakeCollection()
+        self.device_tokens = FakeCollection(unique_field="fcm_token")
+        self.notifications = FakeCollection()
         # Alias used by legacy test_auth.py which references db.reminders_database
         self.reminders_database = None  # set by fixture after rdb is created
 
@@ -278,7 +320,11 @@ def api():
 
     app.router.lifespan_context = _test_lifespan
     try:
-        with TestClient(app, raise_server_exceptions=True) as client:
+        with TestClient(
+            app,
+            raise_server_exceptions=True,
+            headers={"Origin": "http://localhost:5173"},
+        ) as client:
             db.reminders_database = rdb  # allow legacy test_auth.py to access via db
             db.attachments_bucket = bucket
             # Register fakes in the database module so factory/helpers that call

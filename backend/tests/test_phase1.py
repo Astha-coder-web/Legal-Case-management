@@ -39,6 +39,7 @@ from backend.datetime_utils import (
 )
 from backend.main import (
     MONGODB_REMINDERS_DATABASE,
+    create_access_token,
     fire_due_reminders,
     local_hearing_details,
 )
@@ -141,6 +142,26 @@ class TestRefreshToken:
         client.post("/api/auth/refresh")
         new_rt_hash = db.sessions.documents[0]["refresh_token_hash"]
         assert new_rt_hash != old_rt_hash
+
+    def test_refresh_recovers_an_expired_access_token(self, api):
+        client, db, *_ = api
+        signup_and_login(client)
+        session = db.sessions.documents[0]
+        expired_access_token = create_access_token(
+            str(db.users.documents[0]["_id"]),
+            session["jti"],
+            now_utc() - timedelta(seconds=1),
+        )
+        client.cookies.set(
+            "legalsmart_session",
+            expired_access_token,
+            domain="testserver.local",
+            path="/",
+        )
+
+        assert client.get("/api/auth/me").status_code == 401
+        assert client.post("/api/auth/refresh").status_code == 200
+        assert client.get("/api/auth/me").status_code == 200
 
     def test_no_refresh_cookie_returns_401(self, api):
         client, *_ = api

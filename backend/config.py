@@ -9,12 +9,25 @@ import os
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # ---------------------------------------------------------------------------
 # Load .env file from the directory that contains this module
 # ---------------------------------------------------------------------------
-load_dotenv(Path(__file__).parent / ".env")
+_backend_dir = Path(__file__).parent
+_backend_env_file = _backend_dir / ".env"
+_process_env_names = set(os.environ)
+_backend_env_values = dotenv_values(_backend_env_file)
+load_dotenv(_backend_env_file)
+for _name, _value in dotenv_values(_backend_dir / "razorpay.env").items():
+    if (
+        _name
+        and _name.startswith(("RAZORPAY_", "CASE_CREATION_RAZORPAY_", "PAYMENT_"))
+        and _value
+        and _name not in _process_env_names
+        and not _backend_env_values.get(_name)
+    ):
+        os.environ[_name] = _value
 
 
 def _require(name: str) -> str:
@@ -57,6 +70,12 @@ MONGODB_DATABASE: str = os.getenv("MONGODB_DATABASE", "LegalCases")
 MONGODB_REMINDERS_DATABASE: str = os.getenv(
     "MONGODB_REMINDERS_DATABASE", "AllRemainders"
 )
+
+# ---------------------------------------------------------------------------
+# Firebase Cloud Messaging
+# ---------------------------------------------------------------------------
+FIREBASE_SERVICE_ACCOUNT_FILE: str = os.getenv("FIREBASE_SERVICE_ACCOUNT_FILE", "")
+FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "")
 
 # ---------------------------------------------------------------------------
 # JWT / Authentication

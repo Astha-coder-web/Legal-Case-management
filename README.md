@@ -62,13 +62,59 @@ This repository does not include a Dockerfile or Docker Compose setup. In a depl
 - Cases, clients, and payment-ledger entries are saved in user-scoped collections in `LegalCases`. Cases include an optional case number, case type, court, status, and hearing date. The overview calendar colors active upcoming cases green, missed unresolved hearings red, and pending or closed matters yellow; selecting a case opens its details. Future hearings on non-closed cases are queued in `AllRemainders.reminders` with the case and client names, user identity, notes, UTC hearing timestamp, local date/time/weekday, and timezone. APScheduler marks them due every five seconds; the dashboard removes each queue entry after delivering its browser notification. Keep the dashboard open to receive them. The browser Notifications API cannot deliver while the site is closed; background delivery requires a push service.
 - Users can edit or delete their own cases. Case images are streamed in chunks to the `case_attachments` GridFS bucket in `LegalCases` and are removed when the case is deleted. There is no application-level image size limit; actual uploads are limited by available storage and any MongoDB, network, or hosting limits.
 - Each account receives a one-time lifetime allowance of five new case saves by default. Existing cases are grandfathered. A saved-case usage ledger and idempotency keys protect quota accounting; edits, reads, deletes, retries, and failed saves do not consume another save.
-- After the free allowance, new cases are held as private pending requests until LegalSmart's separately configured one-time platform fee is confirmed as captured by Razorpay. Platform fees use separate collections and billing history; professional fees lawyers collect from clients remain in the existing invoice and transaction ledger.
+- After the five free case saves, new cases are held as private pending requests until the ₹599/month LegalSmart Unlimited subscription is confirmed active by Razorpay. The plan allows unlimited case creation while its paid period is active; professional fees lawyers collect from clients remain in the existing invoice and transaction ledger.
 
 ### Case creation billing
 
-The default platform fee is intentionally unset, so additional case checkout stays disabled until pricing and the platform's Razorpay test account are configured. In `backend\.env`, set `FREE_CASE_LIMIT=5`, choose `CASE_CREATION_PRICE_PAISE` (for example, `15000` means ₹150.00), and set `CASE_CREATION_CURRENCY=INR`. Add the platform account's `CASE_CREATION_RAZORPAY_KEY_ID`, `CASE_CREATION_RAZORPAY_KEY_SECRET`, and webhook signing secret as backend-only environment values. Start with `CASE_CREATION_RAZORPAY_ENVIRONMENT=test` and an `rzp_test_` key. Register `/api/billing/razorpay/webhook` in Razorpay Test Mode for `payment.authorized`, `payment.captured`, `payment.failed`, and `order.paid` events. Keep `CASE_CREATION_ALLOW_LIVE=false`; live checkout also requires explicitly enabling this flag, selecting `live`, and providing matching live credentials.
+LegalSmart Unlimited costs ₹599 per month and includes unlimited case creation while the subscription is active. Case billing reuses the backend Razorpay integration's `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `RAZORPAY_MODE`; optional `CASE_CREATION_RAZORPAY_*` values override them when subscriptions use a separate platform account. Razorpay settings may also be placed in `backend\razorpay.env`; only `RAZORPAY_*`, `CASE_CREATION_RAZORPAY_*`, and `PAYMENT_*` entries are read from that file, and non-empty environment or `backend\.env` values take precedence. The monthly Razorpay Plan is created once and its ID is stored in MongoDB; `CASE_SUBSCRIPTION_PLAN_ID` can be set to use a Plan created in the Razorpay Dashboard instead. Start with test credentials and an `rzp_test_` key. Register `/api/billing/razorpay/webhook` in Razorpay Test Mode for `subscription.authenticated`, `subscription.activated`, `subscription.charged`, `subscription.pending`, `subscription.halted`, `subscription.cancelled`, `subscription.paused`, `subscription.resumed`, and `subscription.completed` events, using the configured webhook secret. Razorpay subscriptions are limited to 120 monthly billing cycles, after which the customer can subscribe again.
 
-The browser callback does not grant a case by itself. FastAPI validates the checkout signature and confirms the payment status, amount, currency, and order against Razorpay; the webhook independently verifies HMAC-SHA256 over the raw request body and deduplicates event IDs. Captured platform payments, pending requests, and receipts are kept outside the professional-fee ledger. If a captured payment cannot save a case immediately, the Billing tab can retry fulfilment without creating another charge. Receipts identify this as a platform service receipt and are not tax invoices.
+The browser callback does not grant access by itself. FastAPI validates Razorpay's subscription signature and confirms the subscription, plan, payment state, and paid period directly with Razorpay; the webhook independently verifies HMAC-SHA256 over the raw request body and deduplicates event IDs. Subscription payments, pending cases, and receipts are kept outside the professional-fee ledger. Failed, pending, expired, or unauthenticated subscriptions do not unlock cases. Customers can cancel renewal from Platform billing and retain access through the current paid period. Receipts identify this as a LegalSmart platform service receipt and are not tax invoices.
+
+## Mobile and browser push notifications
+
+LegalSmart uses Firebase Cloud Messaging (FCM) Web Push for the existing case-hearing reminder flow. It does not currently have standalone meeting or task reminders; only future hearings on non-closed cases are scheduled. Reminder timestamps are stored in UTC, and the FastAPI scheduler checks due reminders every five seconds. The reminder queue is persisted in the existing `AllRemainders.reminders` collection, so reminders survive API restarts. MongoDB leases coordinate concurrent API instances, notification records and delivered-device IDs prevent ordinary duplicate sends, and temporary delivery failures are retried up to five times. A process crash after FCM accepts a message but before MongoDB records the result can still result in a duplicate; FCM does not provide an exactly-once transaction with MongoDB.
+
+### Firebase Console setup
+
+1. Create or select a Firebase project at [Firebase Console](https://console.firebase.google.com/) and add a **Web app**. Copy its web-app configuration values from **Project settings → General → Your apps**.
+2. In **Project settings → Cloud Messaging → Web Push certificates**, generate or copy the VAPID key pair's **Key pair** public key. Configure that public key as `VITE_FIREBASE_VAPID_KEY`; do not put the private key in the frontend.
+3. Ensure the Firebase Cloud Messaging API is enabled for the project.
+4. Create backend credentials. In **Project settings → Service accounts**, generate a private key for the Firebase Admin SDK (or provision a restricted service account with Firebase Admin SDK permissions in Google Cloud). Store the downloaded JSON outside the repository in a protected secrets directory. Restrict its file permissions to the backend service account; never commit it, serve it from the frontend, or paste it into chat.
+5. Add the following values to the frontend `.env` (the web-app configuration and VAPID public key are public client configuration):
+
+   ```dotenv
+   VITE_FIREBASE_API_KEY=<Firebase Web app apiKey>
+   VITE_FIREBASE_AUTH_DOMAIN=<Firebase Web app authDomain>
+   VITE_FIREBASE_PROJECT_ID=<Firebase project ID>
+   VITE_FIREBASE_STORAGE_BUCKET=<Firebase Web app storageBucket>
+   VITE_FIREBASE_MESSAGING_SENDER_ID=<Firebase Web app messagingSenderId>
+   VITE_FIREBASE_APP_ID=<Firebase Web app appId>
+   VITE_FIREBASE_VAPID_KEY=<FCM Web Push public VAPID key>
+   ```
+
+6. Add these server-only values to `backend\.env` (or your hosting provider's secret manager), using the actual project ID and absolute service-account JSON path:
+
+   ```dotenv
+   FIREBASE_SERVICE_ACCOUNT_FILE=C:\path\outside\the\repository\firebase-service-account.json
+   FIREBASE_PROJECT_ID=<Firebase project ID>
+   ```
+
+   Protect the service-account JSON and `backend\.env` with operating-system or hosting-provider access controls. Restart FastAPI after changing backend settings and rebuild/restart the frontend after changing `VITE_*` values. Until valid values are supplied, the API continues to work but push delivery remains disabled.
+
+### Hosting and device requirements
+
+- Serve LegalSmart over HTTPS in production; localhost is supported for local development. Deploy `public\firebase-messaging-sw.js` at the site root so it is reachable as `https://<your-domain>/firebase-messaging-sw.js`. Keep it at the root: its root scope is required for closed-tab notifications.
+- The backend must be a continuously running FastAPI service with network access to MongoDB Atlas and Firebase. Its in-process APScheduler triggers delivery; for multiple API instances, all instances must use the same MongoDB database so reminder leases coordinate them. Configure your platform to restart the API on failure.
+- Android requires a compatible browser (for example, current Chrome), HTTPS, browser notification permission, and a registered device. iOS/iPadOS Web Push requires a supported release (iOS/iPadOS 16.4 or newer), Safari, HTTPS, and LegalSmart added to the Home Screen and opened as an installed web app. Not all browsers/devices support Web Push.
+- Notification permission is requested only after the user selects **Enable push on this device** in **Settings → Notifications**. If permission was denied, change it in the browser or device settings; LegalSmart will not repeatedly prompt. Choose **Private** lock-screen previews to avoid showing case names. Push is disabled by default.
+- Device tokens and notification records are stored in `LegalCases.device_tokens` and `LegalCases.notifications`, respectively. Authenticated APIs restrict devices and records to their owner; Firebase tokens and service credentials are never returned by the API or logged. Startup creates the needed indexes without deleting existing reminder or user data.
+
+### Verify push delivery
+
+1. Start FastAPI and the frontend with the configured environment values; check that Settings → Notifications shows **Firebase ready**.
+2. On a supported device, sign in, open **Settings → Notifications**, select **Enable push on this device**, and grant the browser permission. Select **Send test notification** to verify Firebase delivery without waiting for a reminder.
+3. Create or edit a case with a future hearing time. Ensure **Push hearing reminders** is enabled in notification preferences. Close the site tab and wait until the hearing time; the backend scheduler should deliver the private-by-default reminder independently of the browser page.
+4. Select the delivered notification. LegalSmart opens the authenticated case route and loads the case through the normal owner-scoped API; notification payloads do not contain case details. Test separately on Android and an installed iOS web app if both platforms are required.
 
 ## Legal Knowledge Hub
 

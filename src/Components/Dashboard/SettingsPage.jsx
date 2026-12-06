@@ -2,6 +2,7 @@ import { useState } from 'react'
 import packageInfo from '../../../package.json'
 import { authRequest } from '../../Auth/authApi.js'
 import { useAuth } from '../../Auth/useAuth.js'
+import PushNotificationSettings from './PushNotificationSettings.jsx'
 import SecuritySettingsPage from './SecuritySettingsPage.jsx'
 import './settingsPage.css'
 
@@ -38,7 +39,11 @@ function defaults() {
       name: '', email: '', email_verification_status: 'not_configured', phone: '', designation: '',
       bar_council_enrollment: '', office_address: '', professional_description: '', firm_name: '', photo_url: null,
     },
-    notification_preferences: { hearing_reminders_in_app: true },
+    notification_preferences: {
+      hearing_reminders_in_app: true,
+      push_hearing_reminders: false,
+      push_preview: 'private',
+    },
     appearance_preferences: { theme: 'system' },
     language_preferences: {
       language: 'en', time_zone: 'Asia/Kolkata', date_format: 'DD MMM YYYY', currency: 'INR', number_format: 'en-IN',
@@ -229,9 +234,27 @@ export default function SettingsPage({
                   <div><strong>{label}</strong><small>{available ? 'Shown in the workspace and browser while the dashboard is open.' : 'No delivery mechanism is configured for this notification.'}</small></div>
                   {available ? <label className="settings-switch"><input checked={notifications.hearing_reminders_in_app} onChange={(event) => update(setNotifications, 'hearing_reminders_in_app', event.target.checked)} type="checkbox" /><span aria-hidden="true" /></label> : <span className="settings-status is-unavailable">Unavailable</span>}
                 </div>)}
+                <div className="settings-notification-row">
+                  <div><strong>Push hearing reminders</strong><small>Deliver scheduled case hearings to registered devices when the site is closed.</small></div>
+                  <label className="settings-switch"><input checked={notifications.push_hearing_reminders} onChange={(event) => update(setNotifications, 'push_hearing_reminders', event.target.checked)} type="checkbox" /><span aria-hidden="true" /></label>
+                </div>
+                <label className="settings-notification-row">
+                  <div><strong>Lock-screen preview</strong><small>Private previews avoid showing case names on a locked device.</small></div>
+                  <select aria-label="Push notification preview privacy" onChange={(event) => update(setNotifications, 'push_preview', event.target.value)} value={notifications.push_preview}>
+                    <option value="private">Private (recommended)</option>
+                    <option value="detailed">Show case name</option>
+                  </select>
+                </label>
                 <p className="settings-callout">Email notification delivery is not configured, so email alerts remain unavailable.</p>
                 <SaveButton busy={saving} />
               </form>
+              <PushNotificationSettings
+                onPreferencesChange={(saved) => {
+                  setNotifications((current) => ({ ...current, ...saved }))
+                  onSettingsChange({ notification_preferences: saved })
+                }}
+                preferences={notifications}
+              />
             </section>}
 
             {activeSection === 'appearance' && <section className="settings-section">

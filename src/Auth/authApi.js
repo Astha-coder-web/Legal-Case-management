@@ -14,6 +14,12 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/api/auth/signup',
   '/api/auth/me',
 ])
+const NO_REFRESH_PATHS = new Set([
+  '/api/auth/login',
+  '/api/auth/signup',
+  '/api/auth/refresh',
+  '/api/auth/logout',
+])
 
 function notifyExpiredSession(path) {
   const requestPath = path.split(/[?#]/, 1)[0]
@@ -114,6 +120,7 @@ function refreshSession() {
  */
 export async function authRequest(path, options = {}) {
   let response
+  const method = (options.method || 'GET').toUpperCase()
   const isFormData = options.body instanceof FormData
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -139,7 +146,12 @@ export async function authRequest(path, options = {}) {
   if (response.status === 204) return null
 
   // Auto-refresh on 401 (once per original request)
-  if (response.status === 401 && !isRetry) {
+  const requestPath = path.split(/[?#]/, 1)[0]
+  if (
+    response.status === 401
+    && !options._retry
+    && !NO_REFRESH_PATHS.has(requestPath)
+  ) {
     try {
       await refreshSession()
     } catch {

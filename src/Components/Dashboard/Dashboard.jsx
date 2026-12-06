@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../Auth/useAuth.js'
 import { authRequest, fetchAllPages } from '../../Auth/authApi.js'
 import CasesPage from './CasesPage.jsx'
@@ -32,9 +32,15 @@ const pageTitles = {
   settings: 'Settings',
 }
 
+const validDashboardPages = new Set([
+  'overview', 'create-case', 'cases', 'payments', 'clients', 'knowledge',
+  'legal-review', 'translate-pdf', 'settings',
+])
+
 export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanceChange, settings, settingsLoaded, settingsError, onSettingsChange, onRetrySettings }) {
-  const { user, error: authError } = useAuth()
+  const { user, error: authError, setPage, logout, busy: authBusy } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const [cases, setCases] = useState([])
   const [editingCase, setEditingCase] = useState(null)
   const [clients, setClients] = useState([])
@@ -51,7 +57,31 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [reminderMessage, setReminderMessage] = useState('')
-  const [currentPage, setCurrentPage] = useState('overview')
+  const routePage = location.pathname.split('/')[2] || 'overview'
+  const currentPage = validDashboardPages.has(routePage) ? routePage : 'overview'
+  const notificationCaseId = location.pathname.endsWith('/cases')
+    ? new URLSearchParams(location.search).get('caseId')
+    : null
+  const notificationCaseItem = notificationCaseId
+    && /^[a-f\d]{24}$/i.test(notificationCaseId)
+    ? cases.find((caseItem) => caseItem.id === notificationCaseId)
+    : null
+  const linkedEditCaseId = location.pathname.endsWith('/create-case')
+    ? location.state?.notificationCaseId
+    : null
+  const linkedEditCaseItem = linkedEditCaseId
+    ? cases.find((caseItem) => caseItem.id === linkedEditCaseId)
+    : null
+  const activeEditingCase = editingCase || linkedEditCaseItem
+  const notificationLinkError = !loading && notificationCaseId
+    ? (!/^[a-f\d]{24}$/i.test(notificationCaseId)
+      ? 'The notification link is invalid.'
+      : notificationCaseItem
+        ? ''
+        : 'This case is unavailable or you do not have access.')
+    : !loading && linkedEditCaseId && !linkedEditCaseItem
+      ? 'This case is unavailable or you do not have access.'
+      : ''
   const [notificationPermission, setNotificationPermission] = useState(
     () => ('Notification' in window ? Notification.permission : 'unsupported'),
   )
@@ -83,6 +113,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     setPaymentProviderStatus(providerStatus)
     setCaseBillingUsage(billingUsage)
     setCaseBillingHistory(billingHistory)
+    return { billingUsage }
   }, [])
 
   useEffect(() => {
@@ -185,13 +216,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     let savedCase
     try {
       savedCase = await authRequest(
-        editingCase ? `/api/cases/${editingCase.id}` : '/api/cases',
+        activeEditingCase ? `/api/cases/${activeEditingCase.id}` : '/api/cases',
         {
-          method: editingCase ? 'PUT' : 'POST',
+          method: activeEditingCase ? 'PUT' : 'POST',
           body: JSON.stringify(caseFields),
-          ...(editingCase ? {} : { headers: { 'Idempotency-Key': creation_idempotency_key } }),
+          ...(activeEditingCase ? {} : { headers: { 'Idempotency-Key': creation_idempotency_key } }),
         },
-        { method: editingCase ? 'PUT' : 'POST', body: JSON.stringify(caseFields) },
+        { method: activeEditingCase ? 'PUT' : 'POST', body: JSON.stringify(caseFields) },
       )
     } catch (saveError) {
       const paymentRequired = saveError.status === 402 && saveError.payload?.detail?.code === 'CASE_PAYMENT_REQUIRED'
@@ -218,8 +249,15 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           body: formData,
         })
       }
-      await loadWorkspace()
-      setNotice(editingCase ? 'Case updated.' : 'Case saved with its hearing reminder.')
+      const { billingUsage } = await loadWorkspace()
+      const freeQuotaUsed = !activeEditingCase
+        && !billingUsage.admin_exempt
+        && billingUsage.free_cases_remaining === 0
+      setNotice(activeEditingCase
+        ? 'Case updated.'
+        : freeQuotaUsed
+          ? 'Your fifth free case was saved. You can continue with an additional case after its payment is confirmed.'
+          : 'Case saved with its hearing reminder.')
       setEditingCase(null)
       navigate('/dashboard/cases')
     } catch (saveError) {
@@ -402,6 +440,8 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           />
         )
     }
+  }
+
   async function updatePayment(paymentId, data, onSaved) {
     setSaving(true)
     setError('')
@@ -438,7 +478,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
 
   // Determine active sidebar page from current route
   function handleNavigate(page) {
-    setCurrentPage(page)
     navigate(`/dashboard/${page === 'overview' ? '' : page}`)
   }
 
@@ -449,7 +488,10 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     if (path.endsWith('/create-case')) return 'create-case'
     if (path.endsWith('/clients')) return 'clients'
     if (path.endsWith('/payments')) return 'payments'
-    if (path.endsWith('/dictionary')) return 'dictionary'
+    if (path.endsWith('/knowledge') || path.endsWith('/dictionary')) return 'knowledge'
+    if (path.endsWith('/translate-pdf')) return 'translate-pdf'
+    if (path.endsWith('/legal-review')) return 'legal-review'
+    if (path.endsWith('/settings')) return 'settings'
     return 'overview'
   }
 
@@ -474,7 +516,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         </div>
         <div className="workspace-header-actions">
           <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
-          {page !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
+          {activePage !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
           <button
             className={`notification-button${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
             disabled={settingsLoaded && settings?.notification_preferences?.hearing_reminders_in_app !== false && (notificationPermission === 'granted' || notificationPermission === 'unsupported')}
@@ -502,8 +544,8 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
       <div className="workspace-layout">
         <Sidebar isAdmin={user?.is_admin} onNavigate={handleNavigate} page={activePage} />
         <section className="workspace-main" aria-label={pageTitles[activePage] || 'Dashboard'}>
-          {((error || settingsError || authError) || authError) && (
-            <p className="workspace-alert workspace-error" role="alert">{authError || error || settingsError}</p>
+          {(error || notificationLinkError || settingsError || authError) && (
+            <p className="workspace-alert workspace-error" role="alert">{authError || error || notificationLinkError || settingsError}</p>
           )}
           {notice && (
             <p className="workspace-alert workspace-success" role="status">{notice}</p>
@@ -532,38 +574,57 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             } />
             <Route path="overview" element={<Navigate to="/dashboard" replace />} />
             <Route path="create-case" element={
-              <CreateCasePage
-                busy={saving}
-                caseItem={editingCase}
-                clients={clients}
-                onCancel={() => {
-                  setEditingCase(null)
-                  navigate('/dashboard')
-                }}
-                onSave={saveCase}
-              />
+              linkedEditCaseId && !linkedEditCaseItem
+                ? <Navigate to={`/dashboard/cases?caseId=${encodeURIComponent(linkedEditCaseId)}`} replace />
+                : <CreateCasePage
+                    busy={saving}
+                    caseItem={activeEditingCase}
+                    clients={clients}
+                    onCancel={() => {
+                      setEditingCase(null)
+                      navigate('/dashboard')
+                    }}
+                    onSave={saveCase}
+                  />
             } />
             <Route path="cases" element={
-              <CasesPage
-                cases={cases}
-                onCreate={() => {
-                  setEditingCase(null)
-                  navigate('/dashboard/create-case')
-                }}
-                onDelete={deleteCase}
-                onEdit={(item) => {
-                  setEditingCase(item)
-                  navigate('/dashboard/create-case')
-                }}
-              />
+              notificationCaseItem
+                ? <Navigate
+                    to="/dashboard/create-case"
+                    replace
+                    state={{ notificationCaseId: notificationCaseItem.id }}
+                  />
+                : <CasesPage
+                    cases={cases}
+                    onCreate={() => {
+                      setEditingCase(null)
+                      navigate('/dashboard/create-case')
+                    }}
+                    onDelete={deleteCase}
+                    onEdit={(item) => {
+                      setEditingCase(item)
+                      navigate('/dashboard/create-case')
+                    }}
+                  />
             } />
             <Route path="payments" element={
               <PaymentsPage
                 busy={saving}
+                billingHistory={caseBillingHistory}
+                billingUsage={caseBillingUsage}
+                cases={cases}
+                clients={clients}
+                expenses={expenses}
+                invoices={invoices}
+                onRefresh={loadWorkspace}
+                preferences={settings?.payment_preferences}
+                providerStatus={paymentProviderStatus}
+                region={settings?.language_preferences}
                 onSave={savePayment}
                 onUpdate={updatePayment}
                 onDelete={deletePayment}
                 payments={payments}
+                transactions={transactions}
               />
             } />
             <Route path="clients" element={
@@ -575,7 +636,25 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 onDelete={deleteClient}
               />
             } />
-            <Route path="dictionary" element={<DictionaryPage />} />
+            <Route path="knowledge" element={<KnowledgeHubPage isAdmin={user?.is_admin} />} />
+            <Route path="dictionary" element={<Navigate to="/dashboard/knowledge" replace />} />
+            <Route path="translate-pdf" element={<PdfTranslatorPage />} />
+            <Route path="legal-review" element={
+              user?.is_admin
+                ? <LegalDataReviewPage />
+                : <Navigate to="/dashboard" replace />
+            } />
+            <Route path="settings" element={
+              <SettingsPage
+                onAppearanceChange={onAppearanceChange}
+                onSettingsChange={onSettingsChange}
+                settings={settings}
+                settingsLoaded={settingsLoaded}
+                theme={theme}
+                themeMode={themeMode}
+                user={user}
+              />
+            } />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
         </section>

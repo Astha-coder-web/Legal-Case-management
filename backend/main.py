@@ -17,17 +17,22 @@ Phase 1 implementation:
 from __future__ import annotations
 
 import hashlib
+import hmac
+import logging
 import os
 import secrets
 from base64 import b64decode
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import jwt
 from bson import ObjectId
 from bson.errors import InvalidId
+from dotenv import load_dotenv
 from fastapi import (
     Body,
     Depends,
@@ -41,27 +46,49 @@ from fastapi import (
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from gridfs import AsyncGridFSBucket
 from gridfs.errors import GridFSError
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from pymongo import ASCENDING, AsyncMongoClient
+from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
 from pymongo.errors import DuplicateKeyError, PyMongoError
 from pwdlib import PasswordHash
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from backend import config
+from backend.case_billing import create_case_billing_router, ensure_case_billing_indexes
+from backend.payments import create_payments_router
+from backend.services.audit import log_event
+from backend.push_notifications import (
+    create_push_router,
+    ensure_push_indexes,
+    initialize_firebase,
+    process_due_push_notifications,
+)
+from backend.settings import create_settings_router, ensure_settings_indexes
+from backend.datetime_utils import (
+    hearing_display_fields,
+    now_utc,
+    require_utc,
+    validate_iana_timezone,
+)
+
+logger = logging.getLogger(__name__)
+
 load_dotenv(Path(__file__).with_name(".env"))
 
-MONGODB_URI = os.getenv("MONGODB_URI", "")
-MONGODB_DATABASE = os.getenv("MONGODB_DATABASE", "LegalCases")
-MONGODB_REMINDERS_DATABASE = os.getenv(
-    "MONGODB_REMINDERS_DATABASE", "AllRemainders"
-)
+MONGODB_URI = config.MONGODB_URI
+MONGODB_DATABASE = config.MONGODB_DATABASE
+MONGODB_REMINDERS_DATABASE = config.MONGODB_REMINDERS_DATABASE
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_MINUTES = 30
+SESSION_IDLE_MINUTES = 30
+REMEMBER_SESSION_IDLE_DAYS = 7
+SESSION_MAX_HOURS = 12
+REMEMBER_SESSION_MAX_DAYS = 30
+ACCESS_TOKEN_MINUTES = min(config.ACCESS_TOKEN_EXPIRE_MINUTES, SESSION_IDLE_MINUTES // 2)
 UPLOAD_CHUNK_SIZE = 1024 * 1024
-COOKIE_NAME = "legalsmart_session"
+COOKIE_NAME = config.COOKIE_NAME_ACCESS
 COOKIE_SECURE = os.getenv("AUTH_COOKIE_SECURE", "false").lower() == "true"
 FRONTEND_ORIGINS = [
     origin.strip()
@@ -79,6 +106,10 @@ dummy_password_hash = password_hash.hash(secrets.token_urlsafe(32))
 # ---------------------------------------------------------------------------
 # Pydantic schemas
 # ---------------------------------------------------------------------------
+
+class RequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
 
 class SignupRequest(RequestModel):
     name: str = Field(min_length=1, max_length=100)
@@ -243,8 +274,15 @@ def _normalized_email(email: str) -> str:
     return email.strip().casefold()
 
 
+def normalized_email(email: str) -> str:
+    return _normalized_email(email)
+
+
 def _token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+token_digest = _token_digest
 
 
 def csrf_token_for_secret(secret: str) -> str:
@@ -282,6 +320,25 @@ def is_allowed_origin(request: Request) -> bool:
     return origin is not None and origin in FRONTEND_ORIGINS
 
 
+def _csrf_check(request: Request) -> None:
+    if not is_allowed_origin(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This request origin is not allowed.",
+        )
+
+
+def is_admin_user(user: dict[str, Any]) -> bool:
+    return bool(user.get("is_admin") or user.get("role") == "admin")
+
+
+def _parse_object_id(value: str, resource: str) -> ObjectId:
+    try:
+        return ObjectId(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=404, detail=f"{resource} not found") from None
+
+
 def clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(
         key=COOKIE_NAME,
@@ -290,6 +347,45 @@ def clear_auth_cookies(response: Response) -> None:
         samesite="lax",
         path="/",
     )
+    response.delete_cookie(
+        key=config.COOKIE_NAME_REFRESH,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _set_access_cookie(
+    response: Response, token: str, max_age: int | None
+) -> None:
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=max_age,
+        path="/",
+    )
+
+
+def _set_refresh_cookie(
+    response: Response, token: str, max_age: int | None
+) -> None:
+    response.set_cookie(
+        key=config.COOKIE_NAME_REFRESH,
+        value=token,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        max_age=max_age,
+        path="/",
+    )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    clear_auth_cookies(response)
 
 
 def session_idle_duration(remember_me: bool) -> timedelta:
@@ -309,15 +405,29 @@ def user_response(user: dict[str, Any]) -> UserResponse:
         id=str(user["_id"]),
         name=user["name"],
         email=user["email"],
+        is_admin=bool(user.get("is_admin") or user.get("role") == "admin"),
     )
+
+
+_user_response = user_response
 
 
 def get_database(request: Request) -> Any:
     return request.app.state.database
 
 
+_get_db = get_database
+
+
 def _get_reminders_db(request: Request) -> Any:
     return request.app.state.reminders_database
+
+
+def _get_profile_photos_bucket(request: Request) -> Any:
+    return request.app.state.profile_photos_bucket
+
+
+get_reminders_database = _get_reminders_db
 
 
 def _get_attachments_bucket(request: Request) -> Any:
@@ -334,6 +444,9 @@ def serialize_document(document: dict[str, Any]) -> dict[str, Any]:
         for key, value in document.items()
         if key != "user_id"
     } | {"id": str(document["_id"])}
+
+
+_serialize = serialize_document
 
 
 def create_access_token(user_id: str, jti: str, expires_at: datetime) -> str:
@@ -373,7 +486,7 @@ async def current_user(
             detail="Invalid or expired session",
         ) from None
 
-    now = datetime.now(timezone.utc)
+    now = now_utc()
     session = await database.sessions.find_one(
         {
             "jti": jti,
@@ -382,9 +495,7 @@ async def current_user(
             "expires_at": {"$gt": now},
         }
     )
-    if not session or not hmac.compare_digest(
-        str(session.get("secret_hash", "")), token_digest(secret)
-    ):
+    if not session or session.get("idle_expires_at", session["expires_at"]) <= now:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED, "Invalid or expired session"
         )
@@ -398,28 +509,11 @@ async def current_user(
         now + session_idle_duration(bool(session.get("remember_me"))),
         session["expires_at"],
     )
-    await mongo_operation(
-        request,
-        "sessions",
-        "update_one refresh last_activity_at and idle_expires_at",
-        lambda: database.sessions.update_one(
-            {"session_id": session_id, "revoked_at": None},
-            {"$set": {"last_activity_at": now, "idle_expires_at": idle_expires_at}},
-        ),
+    await database.sessions.update_one(
+        {"_id": session["_id"]},
+        {"$set": {"last_activity_at": now, "idle_expires_at": idle_expires_at}},
     )
     request.state.auth_session = session
-    response.headers["X-CSRF-Token"] = csrf_token
-    if session.get("remember_me"):
-        remaining = max(1, int((session["expires_at"] - now).total_seconds()))
-        response.set_cookie(
-            key=COOKIE_NAME,
-            value=cookie_value,
-            httponly=True,
-            secure=COOKIE_SECURE,
-            samesite="lax",
-            max_age=remaining,
-            path="/",
-        )
     return user
 
 
@@ -509,6 +603,85 @@ def local_hearing_details(
     }
 
 
+async def create_case_record(
+    body: CaseCreate,
+    user: dict[str, Any],
+    database: Any,
+    reminders_database: Any,
+    *,
+    case_id: ObjectId,
+    idempotency_hash: str,
+) -> dict[str, Any]:
+    existing = await database.cases.find_one({
+        "user_id": user["_id"],
+        "creation_idempotency_hash": idempotency_hash,
+    })
+    if existing:
+        return existing
+
+    now = now_utc()
+    case = {
+        "_id": case_id,
+        "user_id": user["_id"],
+        "creation_idempotency_hash": idempotency_hash,
+        "case_name": body.case_name,
+        "client_name": body.client_name,
+        "case_number": body.case_number,
+        "case_type": body.case_type,
+        "court_name": body.court_name,
+        "status": body.status,
+        "hearing_at": body.hearing_at,
+        **hearing_display_fields(body.hearing_at, body.hearing_timezone),
+        "notes": body.notes.strip(),
+        "created_at": now,
+    }
+    try:
+        result = await database.cases.insert_one(case)
+    except DuplicateKeyError:
+        existing = await database.cases.find_one({
+            "user_id": user["_id"],
+            "creation_idempotency_hash": idempotency_hash,
+        })
+        if existing:
+            return existing
+        raise HTTPException(status_code=409, detail="This case request is already being processed") from None
+    case["_id"] = result.inserted_id
+
+    if body.hearing_at > now and body.status != "closed":
+        try:
+            await reminders_database.reminders.insert_one({
+                "user_id": user["_id"],
+                "user_name": user["name"],
+                "user_email": user["email"],
+                "case_id": result.inserted_id,
+                "case_name": body.case_name,
+                "client_name": body.client_name,
+                "case_number": body.case_number,
+                "case_type": body.case_type,
+                "court_name": body.court_name,
+                "case_status": body.status,
+                "hearing_at": body.hearing_at,
+                **local_hearing_details(body.hearing_at, body.hearing_timezone),
+                "notes": body.notes.strip(),
+                "status": "scheduled",
+                "push_status": "scheduled",
+                "push_attempts": 0,
+                "created_at": now,
+                "fired_at": None,
+                "delivered_at": None,
+            })
+        except PyMongoError:
+            await database.cases.delete_one({
+                "_id": result.inserted_id,
+                "user_id": user["_id"],
+            })
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not schedule the reminder; the case was not saved",
+            ) from None
+    return case
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if len(JWT_SECRET) < 32:
@@ -519,8 +692,14 @@ async def lifespan(app: FastAPI):
     client = AsyncMongoClient(MONGODB_URI, tz_aware=True)
     try:
         await client.admin.command("ping")
+        logger.info(
+            "MongoDB connection established host=%s database=%s",
+            urlsplit(MONGODB_URI).hostname or "unknown",
+            MONGODB_DATABASE,
+        )
         database = client[MONGODB_DATABASE]
         reminders_database = client[MONGODB_REMINDERS_DATABASE]
+        await ensure_case_billing_indexes(database)
         await database.users.create_index(
             [("email", ASCENDING)],
             unique=True,
@@ -549,7 +728,7 @@ async def lifespan(app: FastAPI):
         )
         await database.payments.create_index(
             [("user_id", ASCENDING), ("created_at", ASCENDING)],
-            name="user_payments",
+            name="user_payments_created",
         )
         await reminders_database.reminders.create_index(
             [("status", ASCENDING), ("hearing_at", ASCENDING)],
@@ -559,12 +738,15 @@ async def lifespan(app: FastAPI):
             [("user_id", ASCENDING), ("status", ASCENDING)],
             name="user_fired_reminders",
         )
+        await ensure_settings_indexes(database)
+        await ensure_push_indexes(database, reminders_database)
         scheduler = AsyncIOScheduler(timezone=timezone.utc)
+        push_service = initialize_firebase()
         scheduler.add_job(
             fire_due_reminders,
             "interval",
             seconds=5,
-            args=[reminders_database],
+            args=[reminders_database, database, push_service],
             id="fire_due_case_reminders",
             replace_existing=True,
             coalesce=True,
@@ -575,6 +757,10 @@ async def lifespan(app: FastAPI):
         app.state.database = database
         app.state.reminders_database = reminders_database
         app.state.attachments_bucket = attachments_bucket
+        app.state.profile_photos_bucket = AsyncGridFSBucket(
+            database, bucket_name="profile_photos"
+        )
+        app.state.push_service = push_service
         app.state.scheduler = scheduler
         yield
     finally:
@@ -593,7 +779,36 @@ app.add_middleware(
     allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Idempotency-Key", "X-CSRF-Token"],
+)
+
+app.include_router(create_case_billing_router(
+    get_database,
+    _get_reminders_db,
+    current_user,
+    is_admin_user,
+    CaseCreate,
+    create_case_record,
+    serialize_document,
+))
+app.include_router(
+    create_settings_router(
+        get_database,
+        current_user,
+        require_admin,
+        _get_profile_photos_bucket,
+    )
+)
+app.include_router(
+    create_push_router(get_database, current_user, _csrf_check)
+)
+app.include_router(
+    create_payments_router(
+        get_database,
+        current_user,
+        require_admin,
+        is_admin_user,
+    )
 )
 
 
@@ -661,15 +876,35 @@ async def _unhandled_error_handler(
 # Reminder scheduler helper (exported for tests)
 # ---------------------------------------------------------------------------
 
-async def fire_due_reminders(reminders_database: Any) -> None:
+async def fire_due_reminders(
+    reminders_database: Any,
+    database: Any | None = None,
+    push_service: Any | None = None,
+) -> None:
     """Mark scheduled reminders as fired when their hearing time has passed."""
     now = now_utc()
+    fields: dict[str, Any] = {"status": "fired", "fired_at": now}
+    if push_service is not None:
+        if push_service.is_configured:
+            fields.update(
+                {
+                    "push_status": "pending",
+                    "push_retry_at": now,
+                    "push_lock_until": now,
+                }
+            )
+        else:
+            fields["push_status"] = "unconfigured"
     result = await reminders_database.reminders.update_many(
         {"status": "scheduled", "hearing_at": {"$lte": now}},
-        {"$set": {"status": "fired", "fired_at": now}},
+        {"$set": fields},
     )
     if result.modified_count:
         logger.info("Fired %d reminder(s).", result.modified_count)
+    if database is not None and push_service is not None and push_service.is_configured:
+        await process_due_push_notifications(
+            database, reminders_database, push_service
+        )
 
 
 # Keep the internal alias for the scheduler
@@ -711,6 +946,7 @@ async def signup(
     body: SignupRequest,
     database: Annotated[Any, Depends(get_database)],
 ) -> UserResponse:
+    logger.info("Signup request received.")
     user = {
         "name": body.name,
         "email": _normalized_email(str(body.email)),
@@ -724,8 +960,20 @@ async def signup(
             status.HTTP_409_CONFLICT,
             "An account with this email already exists",
         ) from None
+    except PyMongoError as exc:
+        logger.error(
+            "Signup user insert failed (error_type=%s).",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Registration could not be completed. Please try again later.",
+        ) from None
     user["_id"] = result.inserted_id
-    logger.info("New user: %s", user["email"])
+    logger.info(
+        "Signup user document inserted successfully (database=%s, collection=users).",
+        MONGODB_DATABASE,
+    )
     return _user_response(user)
 
 
@@ -736,8 +984,8 @@ async def login(
     response: Response,
     db: Annotated[Any, Depends(_get_db)],
 ) -> UserResponse:
-    email = normalized_email(str(body.email))
-    user = await database.users.find_one({"email": email})
+    email = _normalized_email(str(body.email))
+    user = await db.users.find_one({"email": email})
     stored_password_hash = (
         user["password_hash"] if user else dummy_password_hash
     )
@@ -748,29 +996,42 @@ async def login(
             detail="Invalid email or password",
         )
 
-    now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    now = now_utc()
+    remember_me = body.remember_me
+    expires_at = now + session_max_duration(remember_me)
+    access_expires_at = now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
     jti = secrets.token_urlsafe(24)
-    token = create_access_token(str(user["_id"]), jti, expires_at)
-    await database.sessions.insert_one(
+    token = create_access_token(str(user["_id"]), jti, access_expires_at)
+    refresh_token = secrets.token_urlsafe(48)
+    await db.sessions.insert_one(
         {
+            "session_id": jti,
             "jti": jti,
+            "access_jti": jti,
             "user_id": user["_id"],
             "token_hash": token_digest(token),
+            "access_token_hash": _token_digest(token),
+            "refresh_token_hash": _token_digest(refresh_token),
             "created_at": now,
             "expires_at": expires_at,
+            "absolute_expires_at": expires_at,
+            "idle_expires_at": min(
+                now + session_idle_duration(remember_me),
+                expires_at,
+            ),
+            "access_expires_at": access_expires_at,
+            "last_activity_at": now,
+            "remember_me": remember_me,
             "revoked_at": None,
         }
     )
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        httponly=True,
-        secure=COOKIE_SECURE,
-        samesite="lax",
-        max_age=ACCESS_TOKEN_MINUTES * 60,
-        path="/",
+    cookie_max_age = (
+        int(session_max_duration(remember_me).total_seconds())
+        if remember_me
+        else None
     )
+    _set_access_cookie(response, token, cookie_max_age)
+    _set_refresh_cookie(response, refresh_token, cookie_max_age)
     return user_response(user)
 
 
@@ -796,6 +1057,7 @@ async def refresh_session(
     refresh_token = request.cookies.get(config.COOKIE_NAME_REFRESH)
     if not refresh_token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Refresh token missing")
+    _csrf_check(request)
 
     rt_hash = _token_digest(refresh_token)
     now = now_utc()
@@ -805,6 +1067,7 @@ async def refresh_session(
         {
             "refresh_token_hash": rt_hash,
             "absolute_expires_at": {"$gt": absolute_expires_cutoff},
+            "expires_at": {"$gt": absolute_expires_cutoff},
         }
     )
 
@@ -829,6 +1092,9 @@ async def refresh_session(
             status.HTTP_401_UNAUTHORIZED,
             "Session security violation detected. Please sign in again.",
         )
+    if session.get("idle_expires_at", session["expires_at"]) <= now:
+        _clear_auth_cookies(response)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
 
     user = await db.users.find_one({"_id": session["user_id"]})
     if not user:
@@ -837,30 +1103,39 @@ async def refresh_session(
     # Rotate tokens
     new_access_jti = secrets.token_urlsafe(24)
     new_refresh_token = secrets.token_urlsafe(48)
-    new_access_expires = now + timedelta(minutes=config.ACCESS_TOKEN_EXPIRE_MINUTES)
-    new_access_token = _create_access_token(
+    new_access_expires = now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    new_access_token = create_access_token(
         str(user["_id"]), new_access_jti, new_access_expires
+    )
+    new_idle_expires = min(
+        now + session_idle_duration(bool(session.get("remember_me"))),
+        session["expires_at"],
     )
 
     await db.sessions.update_one(
         {"_id": session["_id"]},
         {
             "$set": {
+                "jti": new_access_jti,
                 "access_jti": new_access_jti,
+                "token_hash": _token_digest(new_access_token),
                 "access_token_hash": _token_digest(new_access_token),
                 "refresh_token_hash": _token_digest(new_refresh_token),
                 "access_expires_at": new_access_expires,
                 "last_refresh_at": now,
+                "last_activity_at": now,
+                "idle_expires_at": new_idle_expires,
             }
         },
     )
 
-    _set_access_cookie(
-        response, new_access_token, config.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    cookie_max_age = (
+        max(1, int((session["expires_at"] - now).total_seconds()))
+        if session.get("remember_me")
+        else None
     )
-    _set_refresh_cookie(
-        response, new_refresh_token, config.REFRESH_TOKEN_EXPIRE_DAYS * 86400
-    )
+    _set_access_cookie(response, new_access_token, cookie_max_age)
+    _set_refresh_cookie(response, new_refresh_token, cookie_max_age)
 
     logger.info("Token refreshed: user_id=%s", user["_id"])
     return _user_response(user)
@@ -888,17 +1163,12 @@ async def logout(
                 )
         except jwt.InvalidTokenError:
             pass
-    response.delete_cookie(
-        key=COOKIE_NAME,
-        httponly=True,
-        secure=COOKIE_SECURE,
-        samesite="lax",
-        path="/",
-    )
+    _clear_auth_cookies(response)
 
 
 @app.get("/api/cases")
 async def list_cases(
+    request: Request,
     user: Annotated[dict[str, Any], Depends(current_user)],
     db: Annotated[Any, Depends(_get_db)],
     cursor: str | None = None,
@@ -936,7 +1206,11 @@ async def list_cases(
     result_items = []
     for case in items:
         s = _serialize(case)
-        s["attachments"] = await _list_case_attachments(db, case["_id"])
+        s["attachments"] = await list_case_attachments(
+            request.app.state.attachments_bucket,
+            user["_id"],
+            case["_id"],
+        )
         result_items.append(s)
 
     return {
@@ -944,69 +1218,6 @@ async def list_cases(
         "has_more": has_more,
         "next_cursor": str(items[-1]["_id"]) if has_more else None,
     }
-
-
-@app.post("/api/cases", status_code=status.HTTP_201_CREATED)
-async def create_case(
-    body: CaseCreate,
-    user: Annotated[dict[str, Any], Depends(current_user)],
-    database: Annotated[Any, Depends(get_database)],
-    reminders_database: Annotated[Any, Depends(get_reminders_database)],
-) -> dict[str, Any]:
-    _csrf_check(request)
-    now = now_utc()
-    display = hearing_display_fields(body.hearing_at, body.hearing_timezone)
-    case = {
-        "_id": case_id or ObjectId(),
-        "user_id": user["_id"],
-        "case_name": body.case_name,
-        "client_name": body.client_name,
-        "case_number": body.case_number,
-        "case_type": body.case_type,
-        "court_name": body.court_name,
-        "status": body.status,
-        "hearing_at": body.hearing_at,
-        **display,
-        "notes": body.notes.strip(),
-        "created_at": now,
-    }
-    result = await database.cases.insert_one(case)
-    case["_id"] = result.inserted_id
-
-    if body.hearing_at > now and body.status != "closed":
-        try:
-            await reminders_database.reminders.insert_one(
-                {
-                    "user_id": user["_id"],
-                    "user_name": user["name"],
-                    "user_email": user["email"],
-                    "case_id": result.inserted_id,
-                    "case_name": body.case_name,
-                    "client_name": body.client_name,
-                    "case_number": body.case_number,
-                    "case_type": body.case_type,
-                    "court_name": body.court_name,
-                    "case_status": body.status,
-                    "hearing_at": body.hearing_at,
-                    **local_hearing_details(
-                        body.hearing_at, body.hearing_timezone
-                    ),
-                    "notes": body.notes.strip(),
-                    "status": "scheduled",
-                    "created_at": now,
-                    "fired_at": None,
-                    "delivered_at": None,
-                }
-            )
-        except PyMongoError:
-            await database.cases.delete_one(
-                {"_id": result.inserted_id, "user_id": user["_id"]}
-            )
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Could not schedule the reminder; the case was not saved",
-            ) from None
-    return serialize_document(case)
 
 
 @app.put("/api/cases/{case_id}")
@@ -1046,28 +1257,34 @@ async def update_case(
         "case_status": body.status,
         "user_name": user["name"],
         "user_email": user["email"],
-        "status": "scheduled" if should_schedule_reminder else "cancelled",
+        "status": "scheduled" if should_remind else "cancelled",
+        "push_status": "scheduled" if should_remind else "cancelled",
+        "push_attempts": 0,
         "fired_at": None,
         "delivered_at": None,
     }
-    reminder_result = await reminders_database.reminders.update_many(
-        {"user_id": user["_id"], "case_id": object_id},
+    reminder_result = await reminders_db.reminders.update_many(
+        {"user_id": user["_id"], "case_id": oid},
         {
             "$set": reminder_fields
         },
     )
-    if should_schedule_reminder and not reminder_result.modified_count:
-        await reminders_database.reminders.insert_one(
+    if should_remind and not reminder_result.modified_count:
+        await reminders_db.reminders.insert_one(
             {
                 **reminder_fields,
                 "user_id": user["_id"],
-                "case_id": object_id,
+                "case_id": oid,
                 "created_at": datetime.now(timezone.utc),
             }
         )
     case.update(fields)
     s = _serialize(case)
-    s["attachments"] = await _list_case_attachments(db, oid)
+    s["attachments"] = await list_case_attachments(
+        request.app.state.attachments_bucket,
+        user["_id"],
+        oid,
+    )
     await log_event(db, event="case_updated", user_id=user["_id"],
                     details={"case_id": case_id})
     return s

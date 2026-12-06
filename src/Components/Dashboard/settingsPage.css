@@ -66,6 +66,38 @@
 .settings-notification-row > div { display: grid; gap: 5px; }
 .settings-notification-row strong { font-size: 11px; font-weight: 600; }
 .settings-notification-row small { color: var(--settings-muted); font-size: 9px; }
+.settings-notification-row select { max-width: 220px; min-height: 34px; padding: 6px 9px; border: 1px solid var(--settings-border); background: var(--settings-surface); color: var(--settings-ink); font: inherit; font-size: 10px; }
+.push-settings-card { display: grid; gap: 14px; padding: 17px; }
+.push-settings-heading,
+.push-settings-status,
+.push-device-row,
+.push-notification-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.push-settings-heading > div,
+.push-device-row > div,
+.push-notification-row > div { display: grid; gap: 5px; }
+.push-settings-heading strong,
+.push-device-row strong,
+.push-notification-row strong { font-size: 11px; font-weight: 600; }
+.push-settings-heading small,
+.push-settings-status,
+.push-device-row small,
+.push-notification-row small,
+.push-empty-state { color: var(--settings-muted); font-size: 10px; line-height: 1.55; }
+.push-settings-status { padding: 9px 0; border-top: 1px solid var(--settings-border); border-bottom: 1px solid var(--settings-border); }
+.push-settings-status strong { color: var(--settings-ink); font-size: 10px; }
+.push-settings-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.push-settings-actions .secondary-button { min-height: 38px; padding: 0 12px; font-size: 10px; }
+.push-device-list,
+.push-notification-list { display: grid; gap: 8px; }
+.push-device-list h4,
+.push-notification-list h4 { margin: 3px 0; color: var(--settings-ink); font-size: 11px; font-weight: 600; }
+.push-device-row,
+.push-notification-row { padding: 10px 0; border-top: 1px solid var(--settings-border); }
+.push-notification-row { align-items: flex-start; }
+.push-notification-row small { display: block; }
+.push-empty-state { margin: 0; }
+.push-settings-card .form-error,
+.push-settings-card .form-notice { margin: 0; }
 .settings-switch { position: relative; width: 36px; height: 20px; flex: 0 0 36px; }
 .settings-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .settings-switch span { position: absolute; inset: 0; border-radius: 12px; background: #d3d0ca; cursor: pointer; transition: background .15s ease; }
@@ -144,8 +176,18 @@
 :root[data-theme='dark'] .settings-status,
 :root[data-theme='dark'] .settings-callout { background: #343e41; color: #c5cbc7; }
 :root[data-theme='dark'] .settings-notification-row,
+:root[data-theme='dark'] .push-settings-status,
+:root[data-theme='dark'] .push-device-row,
+:root[data-theme='dark'] .push-notification-row,
 :root[data-theme='dark'] .settings-save-row,
 :root[data-theme='dark'] .settings-help-list details,
+:root[data-theme='dark'] .settings-links-card > div { border-color: #3c474b;   .push-settings-heading,
+  .push-settings-status,
+  .push-device-row,
+  .push-notification-row { align-items: flex-start; }
+  .push-settings-heading,
+  .push-device-row,
+  .push-notification-row { flex-direction: column; }
 :root[data-theme='dark'] .settings-links-card > div { border-color: #3c474b; }
 :root[data-theme='dark'] .settings-links-card strong,
 :root[data-theme='dark'] .settings-help-list summary { color: #edf0ed; }

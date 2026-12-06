@@ -27,10 +27,6 @@ function utcISOToLocalDateKey(isoString) {
 
 function formatDate(value, region, options = { dateStyle: 'medium' }) {
   return formatUserDate(value, region, options)
-function formatDate(value, options = { dateStyle: 'medium' }) {
-  return new Intl.DateTimeFormat(undefined, options).format(
-    value instanceof Date ? value : new Date(value),
-  )
 }
 
 function caseColor(item, hearingDay, today) {
@@ -50,7 +46,6 @@ function statusLabel(item, hearingDay, today) {
 // Component
 // ---------------------------------------------------------------------------
 
-export default function DashboardHome({ cases, clients, payments, onNavigate, onEditCase }) {
 export default function DashboardHome({
   cases,
   clients,

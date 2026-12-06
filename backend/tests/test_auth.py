@@ -27,7 +27,7 @@ import pytest
 import httpx
 from bson import ObjectId
 from fastapi.testclient import TestClient
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from backend.main import (
     MONGODB_REMINDERS_DATABASE,
@@ -250,16 +250,17 @@ def api():
         app.router.lifespan_context = original_lifespan
 
 
-def test_signup_persists_only_a_password_hash_and_rejects_duplicate_email(api):
+def test_signup_persists_only_a_password_hash_and_rejects_duplicate_email(api, caplog):
     client, database, *_ = api
-    response = client.post(
-        "/api/auth/signup",
-        json={
-            "name": " Avery Patel ",
-            "email": "AVERY@example.com",
-            "password": "correct-horse-battery",
-        },
-    )
+    with caplog.at_level(logging.INFO, logger="backend.main"):
+        response = client.post(
+            "/api/auth/signup",
+            json={
+                "name": " Avery Patel ",
+                "email": "AVERY@example.com",
+                "password": "correct-horse-battery",
+            },
+        )
 
     assert response.status_code == 201
     assert response.json()["email"] == "avery@example.com"
@@ -267,6 +268,12 @@ def test_signup_persists_only_a_password_hash_and_rejects_duplicate_email(api):
     saved_user = database.users.documents[0]
     assert saved_user["password_hash"] != "correct-horse-battery"
     assert "password" not in saved_user
+    assert "Signup request received." in caplog.text
+    assert "Signup user document inserted successfully" in caplog.text
+    assert "AVERY@example.com" not in caplog.text
+    assert "avery@example.com" not in caplog.text
+    assert "correct-horse-battery" not in caplog.text
+    assert saved_user["password_hash"] not in caplog.text
 
     invalid_payload = client.post(
         "/api/auth/signup",
@@ -289,6 +296,34 @@ def test_signup_persists_only_a_password_hash_and_rejects_duplicate_email(api):
         },
     )
     assert duplicate_response.status_code == 409
+
+
+def test_signup_database_error_is_reported_without_sensitive_details(api, caplog):
+    client, database, *_ = api
+
+    class FailingCollection(FakeCollection):
+        async def insert_one(self, document):
+            raise PyMongoError("sensitive database failure detail")
+
+    database.users = FailingCollection(unique_field="email")
+    with caplog.at_level(logging.ERROR, logger="backend.main"):
+        response = client.post(
+            "/api/auth/signup",
+            json={
+                "name": "Private Name",
+                "email": "private@example.com",
+                "password": "private-password-value",
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Registration could not be completed. Please try again later."
+    }
+    assert "error_type=PyMongoError" in caplog.text
+    assert "sensitive database failure detail" not in caplog.text
+    assert "private@example.com" not in caplog.text
+    assert "private-password-value" not in caplog.text
 
 
 def test_session_startup_migration_awaits_indexes_and_drops_legacy_jti_index():
