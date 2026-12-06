@@ -22,15 +22,17 @@ from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import DuplicateKeyError
 
 from backend import config
+from backend.subscription_access import (
+    PLAN_CATALOG,
+    PLAN_RANK,
+    feature_is_available,
+    get_plan_state,
+    plan_catalog,
+)
 
 logger = logging.getLogger(__name__)
 
-try:
-    FREE_CASE_LIMIT = int(os.getenv("FREE_CASE_LIMIT", "5"))
-except ValueError as error:
-    raise RuntimeError("FREE_CASE_LIMIT must be a positive integer") from error
-if FREE_CASE_LIMIT < 0:
-    raise RuntimeError("FREE_CASE_LIMIT must be zero or greater")
+FREE_CASE_LIMIT = 5
 
 CASE_CREATION_PRICE_RAW = os.getenv("CASE_CREATION_PRICE_PAISE", "").strip()
 CASE_CREATION_CURRENCY = os.getenv("CASE_CREATION_CURRENCY", "INR").strip().upper()
@@ -73,6 +75,21 @@ class CaseSubscriptionVerification(BaseModel):
     razorpay_subscription_id: str = Field(min_length=8, max_length=80)
     razorpay_payment_id: str = Field(min_length=8, max_length=80)
     razorpay_signature: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class PlanPurchaseVerification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan: str = Field(pattern=r"^(go|pro)$")
+    razorpay_order_id: str = Field(min_length=8, max_length=80)
+    razorpay_payment_id: str = Field(min_length=8, max_length=80)
+    razorpay_signature: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class PlanOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    plan: str = Field(pattern=r"^(go|pro)$")
 
 
 class BillingError(Exception):
@@ -135,7 +152,7 @@ def _subscription_configuration_message() -> str:
         return "Razorpay webhook verification is not configured. Set RAZORPAY_WEBHOOK_SECRET in backend/.env."
     if not _platform_key_matches_environment():
         return "The Razorpay key prefix does not match the configured test/live mode."
-    return "Razorpay subscriptions are ready."
+    return "Razorpay plan purchases are ready."
 
 
 def _configuration_message() -> str:
@@ -337,6 +354,12 @@ async def ensure_case_billing_indexes(database: Any) -> None:
     await database.case_payment_webhook_events.create_index(
         [("event_id", ASCENDING)], unique=True, name="unique_case_payment_webhook_event"
     )
+    await database.plan_purchase_orders.create_index(
+        [("razorpay_order_id", ASCENDING)], unique=True, sparse=True, name="unique_plan_razorpay_order"
+    )
+    await database.plan_purchase_orders.create_index(
+        [("user_id", ASCENDING), ("created_at", DESCENDING)], name="user_plan_purchase_orders"
+    )
     await database.case_subscription_plans.create_index(
         [("plan_key", ASCENDING)], unique=True, name="unique_case_subscription_plan_key"
     )
@@ -366,6 +389,12 @@ async def _ensure_usage(database: Any, user_id: ObjectId) -> dict[str, Any]:
         "paid_cases_count": 0,
         "paid_case_creation_keys": [],
         "plan": "free",
+        "plan_name": "free",
+        "plan_case_limit": FREE_CASE_LIMIT,
+        "plan_cases_used": free_cases_used,
+        "plan_cases_remaining": max(0, FREE_CASE_LIMIT - free_cases_used),
+        "plan_case_reservations": [],
+        "plan_status": "active" if free_cases_used < FREE_CASE_LIMIT else "exhausted",
         "created_at": now,
         "updated_at": now,
     }
@@ -381,6 +410,30 @@ async def _ensure_usage(database: Any, user_id: ObjectId) -> dict[str, Any]:
     usage = await database.case_usage.find_one({"user_id": user_id})
     if not usage:
         raise HTTPException(status_code=503, detail="Case usage could not be initialized")
+    if "plan_name" not in usage:
+        limit = int(usage.get("free_case_limit", FREE_CASE_LIMIT))
+        used = int(usage.get("free_cases_used", 0))
+        remaining = max(0, int(usage.get("free_cases_remaining", limit - used)))
+        await database.case_usage.update_one(
+            {"user_id": user_id, "plan_name": {"$exists": False}},
+            {"$set": {
+                "plan_name": "free",
+                "plan_case_limit": limit,
+                "plan_cases_used": used,
+                "plan_cases_remaining": remaining,
+                "plan_case_reservations": [],
+                "plan_status": "active" if remaining > 0 else "exhausted",
+                "updated_at": now,
+            }},
+        )
+        usage.update({
+            "plan_name": "free",
+            "plan_case_limit": limit,
+            "plan_cases_used": used,
+            "plan_cases_remaining": remaining,
+            "plan_case_reservations": [],
+            "plan_status": "active" if remaining > 0 else "exhausted",
+        })
     return usage
 
 
@@ -403,6 +456,7 @@ async def _usage_response(database: Any, user: dict[str, Any], is_admin_user: Ca
     payments = await database.case_platform_payments.find({"user_id": user["_id"], "payment_status": {"$in": ["captured", "captured_unapplied"]}}).to_list(length=5000)
     is_admin = bool(is_admin_user(user))
     active_subscription = await _active_subscription(database, user["_id"])
+    plan_state = await get_plan_state(database, user, is_admin)
     subscriptions = await database.case_subscriptions.find(
         {"user_id": user["_id"]}
     ).sort("created_at", DESCENDING).to_list(length=1)
@@ -416,14 +470,41 @@ async def _usage_response(database: Any, user: dict[str, Any], is_admin_user: Ca
         "free_cases_remaining": max(0, remaining),
         "free_cases_reserved": int(usage.get("free_cases_reserved", 0)),
         "paid_cases_count": int(usage.get("paid_cases_count", 0)),
-        "plan": "admin_exempt" if is_admin else "monthly_unlimited" if active_subscription else "free",
+        "plan": plan_state["plan"],
+        "plan_name": plan_state["plan_name"],
+        "plan_status": plan_state["plan_status"],
+        "case_limit": plan_state["case_limit"],
+        "cases_used": plan_state["cases_used"],
+        "cases_remaining": plan_state["cases_remaining"],
+        "plan_case_limit": plan_state["case_limit"],
+        "plan_cases_used": plan_state["cases_used"],
+        "plan_cases_remaining": plan_state["cases_remaining"],
+        "plan_started_at": plan_state["started_at"],
+        "plan_purchase_id": plan_state["purchase_id"],
+        "total_cases_created": await database.cases.count_documents({"user_id": user["_id"]}),
+        "paid_features_active": plan_state["paid_features_active"],
+        "feature_access": {
+            feature: feature_is_available(feature, plan_state)
+            for feature in (
+                "payment_management",
+                "legal_dictionary",
+                "legal_knowledge_hub",
+                "live_court_board",
+                "all_laws",
+            )
+        },
+        "plans": plan_catalog(),
         "admin_exempt": is_admin,
         "subscription": {
             "active": bool(active_subscription),
             "status": current_subscription.get("status") if current_subscription else "none",
+            "current_period_start": current_subscription.get("current_start") if current_subscription else None,
             "current_period_end": current_subscription.get("current_end") if current_subscription else None,
             "cancel_at_cycle_end": bool(current_subscription.get("cancel_at_cycle_end")) if current_subscription else False,
         },
+        "legacy_subscription": plan_state["legacy_subscription"],
+        "plan_purchase_payment_configured": _subscription_payment_configured(),
+        "plan_purchase_configuration_message": _subscription_configuration_message(),
         "subscription_price_paise": CASE_SUBSCRIPTION_PRICE_PAISE,
         "subscription_currency": "INR",
         "subscription_payment_configured": _subscription_payment_configured(),
@@ -517,7 +598,7 @@ async def _insert_usage_ledger(
 
 
 async def _release_free_reservation(database: Any, user_id: ObjectId, idempotency_hash: str) -> None:
-    await database.case_usage.update_one(
+    result = await database.case_usage.update_one(
         {"user_id": user_id, "free_case_reservations.idempotency_key_hash": idempotency_hash},
         {
             "$inc": {"free_cases_remaining": 1, "free_cases_reserved": -1},
@@ -525,18 +606,30 @@ async def _release_free_reservation(database: Any, user_id: ObjectId, idempotenc
             "$set": {"updated_at": _now()},
         },
     )
+    if result.modified_count:
+        await database.case_usage.update_one(
+            {"user_id": user_id, "plan_name": "free"},
+            {"$inc": {"plan_cases_remaining": 1}, "$set": {"updated_at": _now()}},
+        )
 
 
 async def _finalize_free_reservation(database: Any, user_id: ObjectId, pending: dict[str, Any]) -> None:
     result = await database.case_usage.update_one(
         {"user_id": user_id, "free_case_reservations.idempotency_key_hash": pending["idempotency_key_hash"]},
         {
-            "$inc": {"free_cases_used": 1, "free_cases_reserved": -1},
+            "$inc": {
+                "free_cases_used": 1,
+                "free_cases_reserved": -1,
+            },
             "$pull": {"free_case_reservations": {"idempotency_key_hash": pending["idempotency_key_hash"]}},
             "$set": {"updated_at": _now()},
         },
     )
     if result.modified_count:
+        await database.case_usage.update_one(
+            {"user_id": user_id, "plan_name": "free"},
+            {"$inc": {"plan_cases_used": 1}, "$set": {"updated_at": _now()}},
+        )
         return
     ledger = await database.case_creation_usage.find_one({
         "user_id": user_id,
@@ -560,6 +653,7 @@ async def _reserve_free_slot(database: Any, usage: dict[str, Any], pending: dict
     result = await database.case_usage.update_one(
         {
             "user_id": usage["user_id"],
+            "plan_name": "free",
             "free_cases_remaining": {"$gt": 0},
             "free_case_reservations.idempotency_key_hash": {"$ne": key_hash},
         },
@@ -574,9 +668,88 @@ async def _reserve_free_slot(database: Any, usage: dict[str, Any], pending: dict
         },
     )
     if result.modified_count:
+        await database.case_usage.update_one(
+            {"user_id": usage["user_id"], "plan_name": "free"},
+            {"$inc": {"plan_cases_remaining": -1}, "$set": {"updated_at": _now()}},
+        )
         return True
     refreshed = await database.case_usage.find_one({"user_id": usage["user_id"]})
     return bool(refreshed and any(item.get("idempotency_key_hash") == key_hash for item in refreshed.get("free_case_reservations", [])))
+
+
+async def _release_plan_reservation(database: Any, user_id: ObjectId, idempotency_hash: str) -> None:
+    await database.case_usage.update_one(
+        {"user_id": user_id, "plan_case_reservations.idempotency_key_hash": idempotency_hash},
+        {
+            "$inc": {"plan_cases_remaining": 1},
+            "$pull": {"plan_case_reservations": {"idempotency_key_hash": idempotency_hash}},
+            "$set": {"updated_at": _now()},
+        },
+    )
+
+
+async def _finalize_plan_reservation(
+    database: Any,
+    user_id: ObjectId,
+    pending: dict[str, Any],
+) -> None:
+    key_hash = pending["idempotency_key_hash"]
+    result = await database.case_usage.update_one(
+        {"user_id": user_id, "plan_case_reservations.idempotency_key_hash": key_hash},
+        {
+            "$inc": {"plan_cases_used": 1},
+            "$pull": {"plan_case_reservations": {"idempotency_key_hash": key_hash}},
+            "$set": {"updated_at": _now()},
+        },
+    )
+    if result.modified_count:
+        return
+    ledger = await database.case_creation_usage.find_one({
+        "user_id": user_id,
+        "idempotency_key_hash": key_hash,
+        "usage_type": {"$in": ["go_quota", "pro_quota"]},
+    })
+    usage = await database.case_usage.find_one({"user_id": user_id})
+    reservation_exists = any(
+        item.get("idempotency_key_hash") == key_hash
+        for item in usage.get("plan_case_reservations", [])
+    ) if usage else False
+    if not ledger or reservation_exists:
+        raise HTTPException(status_code=503, detail="The saved case is awaiting usage reconciliation; retry without paying again")
+
+
+async def _reserve_plan_slot(database: Any, usage: dict[str, Any], pending: dict[str, Any]) -> bool:
+    key_hash = pending["idempotency_key_hash"]
+    existing = any(
+        item.get("idempotency_key_hash") == key_hash
+        for item in usage.get("plan_case_reservations", [])
+    )
+    if existing:
+        return True
+    result = await database.case_usage.update_one(
+        {
+            "user_id": usage["user_id"],
+            "plan_name": {"$in": ["go", "pro"]},
+            "plan_cases_remaining": {"$gt": 0},
+            "plan_case_reservations.idempotency_key_hash": {"$ne": key_hash},
+        },
+        {
+            "$inc": {"plan_cases_remaining": -1},
+            "$push": {"plan_case_reservations": {
+                "idempotency_key_hash": key_hash,
+                "pending_case_request_id": pending["_id"],
+                "reserved_at": _now(),
+            }},
+            "$set": {"updated_at": _now()},
+        },
+    )
+    if result.modified_count:
+        return True
+    refreshed = await database.case_usage.find_one({"user_id": usage["user_id"]})
+    return bool(refreshed and any(
+        item.get("idempotency_key_hash") == key_hash
+        for item in refreshed.get("plan_case_reservations", [])
+    ))
 
 
 async def _case_for_pending(database: Any, user_id: ObjectId, pending: dict[str, Any]) -> dict[str, Any] | None:
@@ -622,6 +795,53 @@ async def _complete_free_case(
             raise
         logger.error("Free case creation needs reconciliation exception_type=%s", type(error).__name__)
         raise HTTPException(status_code=503, detail="The case save is being reconciled. Retry with the same Idempotency-Key; no fee was charged.") from None
+
+
+async def _complete_plan_case(
+    database: Any,
+    reminders_database: Any,
+    user: dict[str, Any],
+    pending: dict[str, Any],
+    create_case_record: Callable[..., Any],
+    case_model: Any,
+    serialize_document: Callable[..., Any],
+) -> dict[str, Any]:
+    try:
+        body = case_model.model_validate(pending["case_data"])
+        existing = await create_case_record(
+            body, user, database, reminders_database,
+            case_id=pending["_id"], idempotency_hash=pending["idempotency_key_hash"],
+        )
+        usage = await database.case_usage.find_one({"user_id": user["_id"]})
+        plan = usage.get("plan_name") if usage else None
+        if plan not in {"go", "pro"}:
+            raise HTTPException(status_code=409, detail="The paid case quota changed before this case was saved")
+        await _insert_usage_ledger(
+            database, user["_id"], pending, pending["_id"], f"{plan}_quota",
+        )
+        await _finalize_plan_reservation(database, user["_id"], pending)
+        await database.pending_case_requests.update_one(
+            {"_id": pending["_id"], "user_id": user["_id"]},
+            {"$set": {"status": "created", "case_id": pending["_id"], "updated_at": _now()}},
+        )
+        return serialize_document(existing)
+    except Exception as error:
+        current_case = await _case_for_pending(database, user["_id"], pending)
+        if not current_case:
+            await _release_plan_reservation(database, user["_id"], pending["idempotency_key_hash"])
+            await database.pending_case_requests.update_one(
+                {"_id": pending["_id"], "user_id": user["_id"]},
+                {"$set": {"status": "awaiting_plan", "updated_at": _now()}},
+            )
+        else:
+            await database.pending_case_requests.update_one(
+                {"_id": pending["_id"], "user_id": user["_id"]},
+                {"$set": {"status": "plan_saved_pending_finalize", "case_id": pending["_id"], "updated_at": _now()}},
+            )
+        if isinstance(error, HTTPException):
+            raise
+        logger.error("Paid plan case creation needs reconciliation exception_type=%s", type(error).__name__)
+        raise HTTPException(status_code=503, detail="The case save is being reconciled. Retry with the same Idempotency-Key.") from None
 
 
 async def _complete_paid_case(
@@ -739,6 +959,24 @@ def _payment_signature_matches(order_id: str, payment_id: str, signature: str) -
     return hmac.compare_digest(expected, signature)
 
 
+def _plan_quota_after_purchase(
+    usage: dict[str, Any],
+    requested_plan: str,
+    carry_forward_usage: bool = False,
+) -> tuple[int, int, list[dict[str, Any]]]:
+    case_limit = int(PLAN_CATALOG[requested_plan]["case_limit"])
+    reservations = list(usage.get("plan_case_reservations", []))
+    current_plan = usage.get("plan_name", "free")
+    preserve_usage = (
+        carry_forward_usage
+        and current_plan in {"go", "pro"}
+        and PLAN_RANK[requested_plan] > PLAN_RANK[current_plan]
+    )
+    cases_used = int(usage.get("plan_cases_used", 0)) if preserve_usage else 0
+    cases_remaining = max(0, case_limit - cases_used - len(reservations))
+    return cases_used, cases_remaining, reservations
+
+
 def _webhook_signature_matches(raw_body: bytes, signature: str) -> bool:
     if not CASE_CREATION_RAZORPAY_WEBHOOK_SECRET or len(signature) != 64:
         return False
@@ -756,6 +994,134 @@ def _public_billing_payment(payment: dict[str, Any]) -> dict[str, Any]:
     result["id"] = str(payment.get("_id", ""))
     result["pending_case_request_id"] = str(payment["pending_case_request_id"]) if payment.get("pending_case_request_id") else None
     return result
+
+
+async def _apply_plan_payment(
+    database: Any,
+    order: dict[str, Any],
+    provider_payment: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    payment_id = provider_payment.get("id")
+    if (
+        not isinstance(payment_id, str)
+        or provider_payment.get("order_id") != order.get("razorpay_order_id")
+        or provider_payment.get("amount") != order.get("amount_paise")
+        or provider_payment.get("currency") != order.get("currency")
+    ):
+        raise HTTPException(status_code=400, detail="Razorpay payment does not match this plan order")
+
+    payment_status = provider_payment.get("status", "pending")
+    if payment_status != "captured":
+        if payment_status in {"failed", "authorized"}:
+            await database.plan_purchase_orders.update_one(
+                {"_id": order["_id"], "user_id": order["user_id"]},
+                {"$set": {"status": payment_status, "updated_at": _now()}},
+            )
+        return {
+            "payment_status": payment_status,
+            "plan_activated": False,
+            "message": "Your plan will activate only after Razorpay confirms the captured payment.",
+        }
+
+    existing_payment = await database.case_platform_payments.find_one({
+        "razorpay_payment_id": payment_id,
+    })
+    if existing_payment and (
+        existing_payment.get("user_id") != order["user_id"]
+        or existing_payment.get("razorpay_order_id") != order["razorpay_order_id"]
+    ):
+        raise HTTPException(status_code=409, detail="This payment is already linked to another transaction")
+
+    now = _now()
+    if not existing_payment:
+        payment = {
+            "user_id": order["user_id"],
+            "razorpay_order_id": order["razorpay_order_id"],
+            "razorpay_payment_id": payment_id,
+            "purpose": f"{order['plan']}_plan_quota",
+            "plan": order["plan"],
+            "plan_purchase_order_id": order["_id"],
+            "amount_paise": order["amount_paise"],
+            "currency": order["currency"],
+            "payment_status": "captured",
+            "verification_source": source,
+            "created_at": now,
+            "verified_at": now,
+            "receipt_number": f"LS-PLAN-{payment_id[-12:].upper()}",
+            "updated_at": now,
+        }
+        try:
+            await database.case_platform_payments.insert_one(payment)
+        except DuplicateKeyError:
+            existing_payment = await database.case_platform_payments.find_one({
+                "razorpay_payment_id": payment_id,
+            })
+            if not existing_payment or existing_payment.get("user_id") != order["user_id"]:
+                raise HTTPException(status_code=409, detail="Plan payment is being reconciled") from None
+
+    usage = await _ensure_usage(database, order["user_id"])
+    if usage.get("plan_purchase_payment_id") == payment_id:
+        await database.plan_purchase_orders.update_one(
+            {"_id": order["_id"], "user_id": order["user_id"]},
+            {"$set": {
+                "status": "captured",
+                "razorpay_payment_id": payment_id,
+                "verified_at": order.get("verified_at", now),
+                "updated_at": now,
+            }},
+        )
+        return {
+            "payment_status": "captured",
+            "plan_activated": True,
+            "plan": order["plan"],
+            "plan_name": PLAN_CATALOG[order["plan"]]["name"],
+            "case_limit": PLAN_CATALOG[order["plan"]]["case_limit"],
+            "cases_remaining": int(usage.get("plan_cases_remaining", 0)),
+        }
+    if order.get("status") == "captured":
+        return {
+            "payment_status": "captured",
+            "plan_activated": False,
+            "message": "This plan purchase was already applied. Your current plan has not been changed.",
+        }
+
+    cases_used, cases_remaining, reservations = _plan_quota_after_purchase(
+        usage, order["plan"], bool(order.get("carry_forward_usage")),
+    )
+    await database.case_usage.update_one(
+        {"user_id": order["user_id"]},
+        {"$set": {
+            "plan": order["plan"],
+            "plan_name": order["plan"],
+            "plan_status": "active" if cases_remaining else "exhausted",
+            "plan_case_limit": int(PLAN_CATALOG[order["plan"]]["case_limit"]),
+            "plan_cases_used": cases_used,
+            "plan_cases_remaining": cases_remaining,
+            "plan_started_at": now,
+            "plan_purchase_id": order["_id"],
+            "plan_purchase_payment_id": payment_id,
+            "plan_case_reservations": reservations,
+            "updated_at": now,
+        }},
+    )
+    await database.plan_purchase_orders.update_one(
+        {"_id": order["_id"], "user_id": order["user_id"]},
+        {"$set": {
+            "status": "captured",
+            "razorpay_payment_id": payment_id,
+            "verified_at": now,
+            "updated_at": now,
+        }},
+    )
+    return {
+        "payment_status": "captured",
+        "plan_activated": True,
+        "plan": order["plan"],
+        "plan_name": PLAN_CATALOG[order["plan"]]["name"],
+        "case_limit": PLAN_CATALOG[order["plan"]]["case_limit"],
+        "cases_remaining": cases_remaining,
+    }
 
 
 async def _record_subscription_payment(
@@ -1019,15 +1385,17 @@ def create_case_billing_router(
 
     async def payment_required(database: Any, user: dict[str, Any], pending: dict[str, Any]) -> None:
         usage = await _ensure_usage(database, user["_id"])
+        state = await get_plan_state(database, user, bool(is_admin_user(user)))
         detail = {
-            "code": "CASE_PAYMENT_REQUIRED",
-            "message": "You have used all free case saves. This case is safely saved as a pending request.",
+            "code": "CASE_PLAN_REQUIRED",
+            "message": "You have used all available cases. Choose a plan to continue; this case is safely saved.",
             "pending_case_request_id": str(pending["_id"]),
             "free_case_limit": int(usage.get("free_case_limit", FREE_CASE_LIMIT)),
             "free_cases_used": int(usage.get("free_cases_used", 0)),
-            "price_paise": CASE_SUBSCRIPTION_PRICE_PAISE,
-            "currency": "INR",
-            "pricing_configured": True,
+            "plan": state["plan"],
+            "plan_name": state["plan_name"],
+            "plan_status": state["plan_status"],
+            "plans": plan_catalog(),
             "payment_configured": _subscription_payment_configured(),
             "configuration_message": _subscription_configuration_message(),
         }
@@ -1059,6 +1427,11 @@ def create_case_billing_router(
             await _complete_free_case(database, reminders_database, user, pending, create_case_record, case_model, serialize_document)
             case = await _case_for_pending(database, user["_id"], pending)
             return serialize_document(case)
+        if pending.get("status") == "plan_saved_pending_finalize":
+            case = await _case_for_pending(database, user["_id"], pending)
+            if not case:
+                raise HTTPException(status_code=503, detail="The saved case record is being reconciled")
+            return serialize_document(case)
 
         usage = await _ensure_usage(database, user["_id"])
         if is_admin_user(user):
@@ -1075,6 +1448,24 @@ def create_case_billing_router(
                 create_case_record, case_model, serialize_document,
             )
 
+        plan = usage.get("plan_name", "free")
+        if plan in {"go", "pro"}:
+            if await _reserve_plan_slot(database, usage, pending):
+                await database.pending_case_requests.update_one(
+                    {"_id": pending["_id"], "user_id": user["_id"]},
+                    {"$set": {"status": "plan_reserved", "updated_at": _now()}},
+                )
+                return await _complete_plan_case(
+                    database, reminders_database, user, pending,
+                    create_case_record, case_model, serialize_document,
+                )
+            await database.pending_case_requests.update_one(
+                {"_id": pending["_id"], "user_id": user["_id"]},
+                {"$set": {"status": "awaiting_plan", "updated_at": _now()}},
+            )
+            pending["status"] = "awaiting_plan"
+            await payment_required(database, user, pending)
+
         reserved = await _reserve_free_slot(database, usage, pending)
         if reserved:
             await database.pending_case_requests.update_one(
@@ -1084,9 +1475,9 @@ def create_case_billing_router(
             return await _complete_free_case(database, reminders_database, user, pending, create_case_record, case_model, serialize_document)
         await database.pending_case_requests.update_one(
             {"_id": pending["_id"], "user_id": user["_id"]},
-            {"$set": {"status": "awaiting_payment", "updated_at": _now()}},
+            {"$set": {"status": "awaiting_plan", "updated_at": _now()}},
         )
-        pending["status"] = "awaiting_payment"
+        pending["status"] = "awaiting_plan"
         await payment_required(database, user, pending)
         raise AssertionError("payment_required must raise")
 
@@ -1096,6 +1487,203 @@ def create_case_billing_router(
         database: Any = database_dependency,
     ) -> dict[str, Any]:
         return await _usage_response(database, user, is_admin_user)
+
+    @router.get("/api/billing/plans")
+    async def get_plans(
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        state = await get_plan_state(database, user, bool(is_admin_user(user)))
+        return {
+            "plans": plan_catalog(),
+            "current_plan": state,
+            "payment_configured": _subscription_payment_configured(),
+            "configuration_message": _subscription_configuration_message(),
+        }
+
+    @router.post("/api/billing/plans/create-order")
+    async def create_plan_order(
+        body: PlanOrderRequest,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        if is_admin_user(user):
+            raise HTTPException(status_code=409, detail="Administrators do not need a paid plan")
+        if not _subscription_payment_configured():
+            raise HTTPException(status_code=503, detail=_subscription_configuration_message())
+
+        usage = await _ensure_usage(database, user["_id"])
+        state = await get_plan_state(database, user, False)
+        if state["plan"] == "legacy_unlimited":
+            raise HTTPException(status_code=409, detail="Your legacy Unlimited access is already active")
+        requested_plan = body.plan
+        current_rank = {"free": 0, "go": 1, "pro": 2}.get(state["plan"], -1)
+        requested_rank = {"go": 1, "pro": 2}[requested_plan]
+        carry_forward_usage = bool(
+            state["paid_features_active"] and requested_rank > current_rank
+        )
+        if state["paid_features_active"] and requested_rank <= current_rank:
+            raise HTTPException(status_code=409, detail="Your current case quota is still active")
+
+        existing_order = await database.plan_purchase_orders.find_one({
+            "user_id": user["_id"],
+            "status": {"$in": ["created", "authorized"]},
+        })
+        if existing_order:
+            if existing_order.get("plan") != requested_plan:
+                raise HTTPException(
+                    status_code=409,
+                    detail="A different plan checkout is already in progress. Complete or close it before choosing another plan.",
+                )
+            await database.plan_purchase_orders.update_one(
+                {"_id": existing_order["_id"], "user_id": user["_id"]},
+                {"$set": {"carry_forward_usage": carry_forward_usage}},
+            )
+            return {
+                "order_id": existing_order["razorpay_order_id"],
+                "key_id": CASE_CREATION_RAZORPAY_KEY_ID,
+                "amount_paise": existing_order["amount_paise"],
+                "currency": "INR",
+                "plan": requested_plan,
+                "plan_name": PLAN_CATALOG[requested_plan]["name"],
+            }
+
+        now = _now()
+        receipt = f"LSP-{secrets.token_hex(14)}"
+        order = {
+            "user_id": user["_id"],
+            "plan": requested_plan,
+            "amount_paise": PLAN_CATALOG[requested_plan]["price_paise"],
+            "currency": "INR",
+            "receipt": receipt,
+            "status": "creating",
+            "carry_forward_usage": carry_forward_usage,
+            "created_at": now,
+            "updated_at": now,
+        }
+        inserted = await database.plan_purchase_orders.insert_one(order)
+        order["_id"] = inserted.inserted_id
+        try:
+            provider_order = await _billing_provider_request("POST", "orders", {
+                "amount": order["amount_paise"],
+                "currency": "INR",
+                "receipt": receipt,
+                "notes": {
+                    "purpose": "plan_quota_purchase",
+                    "plan": requested_plan,
+                    "user_reference": str(user["_id"]),
+                },
+            })
+            order_id = provider_order.get("id")
+            if (
+                not isinstance(order_id, str)
+                or not order_id.startswith("order_")
+                or provider_order.get("amount") != order["amount_paise"]
+                or provider_order.get("currency") != "INR"
+            ):
+                raise BillingError("Razorpay returned an invalid plan order", uncertain=True)
+            await database.plan_purchase_orders.update_one(
+                {"_id": order["_id"], "user_id": user["_id"]},
+                {"$set": {
+                    "razorpay_order_id": order_id,
+                    "status": "created",
+                    "updated_at": _now(),
+                }},
+            )
+        except (BillingError, HTTPException) as error:
+            uncertain = error.uncertain if isinstance(error, BillingError) else True
+            await database.plan_purchase_orders.update_one(
+                {"_id": order["_id"], "user_id": user["_id"]},
+                {"$set": {
+                    "status": "needs_reconciliation" if uncertain else "failed",
+                    "updated_at": _now(),
+                }},
+            )
+            logger.error("Plan order creation failed uncertain=%s exception_type=%s", uncertain, type(error).__name__)
+            raise HTTPException(
+                status_code=502,
+                detail="Razorpay could not confirm the plan order. Check the payment status before retrying.",
+            ) from None
+        return {
+            "order_id": order_id,
+            "key_id": CASE_CREATION_RAZORPAY_KEY_ID,
+            "amount_paise": order["amount_paise"],
+            "currency": "INR",
+            "plan": requested_plan,
+            "plan_name": PLAN_CATALOG[requested_plan]["name"],
+        }
+
+    @router.post("/api/billing/plans/verify")
+    async def verify_plan_payment(
+        body: PlanPurchaseVerification,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        order = await database.plan_purchase_orders.find_one({
+            "razorpay_order_id": body.razorpay_order_id,
+            "user_id": user["_id"],
+            "plan": body.plan,
+        })
+        if not order:
+            raise HTTPException(status_code=404, detail="Plan purchase order not found")
+        if not _payment_signature_matches(
+            body.razorpay_order_id,
+            body.razorpay_payment_id,
+            body.razorpay_signature,
+        ):
+            raise HTTPException(status_code=400, detail="Razorpay payment signature could not be verified")
+        try:
+            provider_payment = await _billing_provider_request(
+                "GET",
+                f"payments/{quote(body.razorpay_payment_id, safe='')}",
+            )
+        except (BillingError, HTTPException):
+            raise HTTPException(status_code=502, detail="Razorpay payment status could not be confirmed. Your plan remains unchanged.") from None
+        if provider_payment.get("id") != body.razorpay_payment_id:
+            raise HTTPException(status_code=400, detail="Razorpay payment does not match this plan order")
+        return await _apply_plan_payment(
+            database,
+            order,
+            provider_payment,
+            "checkout_signature_and_provider_api",
+        )
+
+    @router.post("/api/billing/pending-cases/{pending_case_request_id}/fulfill")
+    async def fulfill_case_after_plan_purchase(
+        pending_case_request_id: str,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+        reminders_database: Any = reminders_dependency,
+    ) -> dict[str, Any]:
+        try:
+            pending_id = ObjectId(pending_case_request_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Pending case request not found") from None
+        pending = await database.pending_case_requests.find_one({
+            "_id": pending_id,
+            "user_id": user["_id"],
+        })
+        if not pending:
+            raise HTTPException(status_code=404, detail="Pending case request not found")
+        if pending.get("status") == "created":
+            case = await _case_for_pending(database, user["_id"], pending)
+            if not case:
+                raise HTTPException(status_code=503, detail="The saved case record is being reconciled")
+            return {"case_created": True, "case": serialize_document(case)}
+        usage = await _ensure_usage(database, user["_id"])
+        if usage.get("plan_name") not in {"go", "pro"}:
+            raise HTTPException(status_code=409, detail="An active Go or Pro case quota is required")
+        if not await _reserve_plan_slot(database, usage, pending):
+            raise HTTPException(status_code=402, detail="Your case quota is exhausted. Renew or upgrade your plan.")
+        await database.pending_case_requests.update_one(
+            {"_id": pending["_id"], "user_id": user["_id"]},
+            {"$set": {"status": "plan_reserved", "updated_at": _now()}},
+        )
+        case = await _complete_plan_case(
+            database, reminders_database, user, pending,
+            create_case_record, case_model, serialize_document,
+        )
+        return {"case_created": True, "case": case}
 
     @router.get("/api/billing/pending-cases/{pending_case_request_id}")
     async def get_pending_case(
@@ -1239,9 +1827,6 @@ def create_case_billing_router(
                 "subscription_active": True, "case_created": True,
                 "case": case, "subscription_id": active_subscription["razorpay_subscription_id"],
             }
-        if not _subscription_payment_configured():
-            raise HTTPException(status_code=503, detail=_subscription_configuration_message())
-
         existing_subscription = await database.case_subscriptions.find_one({
             "user_id": user["_id"],
             "pending_case_request_id": pending_id,
@@ -1276,118 +1861,10 @@ def create_case_billing_router(
                 "subscription_status": existing_subscription["status"],
             }
 
-        claim_id = secrets.token_urlsafe(18)
-        claim = await database.pending_case_requests.update_one(
-            {
-                "_id": pending_id,
-                "user_id": user["_id"],
-                "subscription_claim_id": None,
-            },
-            {"$set": {
-                "subscription_claim_id": claim_id,
-                "status": "subscription_pending",
-                "updated_at": _now(),
-            }},
+        raise HTTPException(
+            status_code=410,
+            detail="New monthly Unlimited subscriptions are no longer sold. Choose a Go or Pro case quota instead.",
         )
-        if not claim.modified_count:
-            refreshed = await database.pending_case_requests.find_one({
-                "_id": pending_id, "user_id": user["_id"],
-            })
-            if refreshed and refreshed.get("subscription_id"):
-                created_subscription = await database.case_subscriptions.find_one({
-                    "razorpay_subscription_id": refreshed["subscription_id"],
-                    "user_id": user["_id"],
-                })
-                if created_subscription:
-                    return {
-                        "subscription_id": created_subscription["razorpay_subscription_id"],
-                        "plan_id": created_subscription["razorpay_plan_id"],
-                        "key_id": CASE_CREATION_RAZORPAY_KEY_ID,
-                        "price_paise": CASE_SUBSCRIPTION_PRICE_PAISE,
-                        "currency": "INR",
-                        "subscription_status": created_subscription["status"],
-                    }
-            raise HTTPException(status_code=409, detail="Subscription setup is already in progress. Retry shortly.")
-
-        try:
-            plan_id = await _ensure_subscription_plan(database)
-        except (BillingError, HTTPException):
-            await database.pending_case_requests.update_one(
-                {"_id": pending_id, "user_id": user["_id"], "subscription_claim_id": claim_id},
-                {"$set": {
-                    "subscription_claim_id": None,
-                    "status": "awaiting_payment",
-                    "updated_at": _now(),
-                }},
-            )
-            raise HTTPException(
-                status_code=502,
-                detail="Razorpay could not confirm the monthly plan configuration.",
-            ) from None
-
-        try:
-            provider_subscription = await _billing_provider_request("POST", "subscriptions", {
-                "plan_id": plan_id,
-                "total_count": CASE_SUBSCRIPTION_TOTAL_COUNT,
-                "quantity": 1,
-                "customer_notify": True,
-                "notes": {
-                    "user_reference": str(user["_id"]),
-                    "pending_case_request_id": str(pending_id),
-                    "plan_key": CASE_SUBSCRIPTION_PLAN_KEY,
-                },
-            })
-            subscription_id = provider_subscription.get("id")
-            if not isinstance(subscription_id, str) or not subscription_id.startswith("sub_"):
-                raise BillingError("Razorpay returned an invalid subscription reference", uncertain=True)
-            subscription = {
-                "user_id": user["_id"],
-                "pending_case_request_id": pending_id,
-                "razorpay_subscription_id": subscription_id,
-                "razorpay_plan_id": plan_id,
-                "status": provider_subscription.get("status", "created"),
-                "amount_paise": CASE_SUBSCRIPTION_PRICE_PAISE,
-                "currency": "INR",
-                "total_count": CASE_SUBSCRIPTION_TOTAL_COUNT,
-                "created_at": _now(),
-                "updated_at": _now(),
-            }
-            inserted = await database.case_subscriptions.insert_one(subscription)
-            subscription["_id"] = inserted.inserted_id
-            await database.pending_case_requests.update_one(
-                {"_id": pending_id, "user_id": user["_id"], "subscription_claim_id": claim_id},
-                {"$set": {
-                    "subscription_id": subscription_id,
-                    "subscription_claim_id": None,
-                    "status": "subscription_pending",
-                    "updated_at": _now(),
-                }},
-            )
-        except (BillingError, HTTPException) as error:
-            uncertain = error.uncertain if isinstance(error, BillingError) else False
-            if not uncertain:
-                await database.pending_case_requests.update_one(
-                    {"_id": pending_id, "user_id": user["_id"], "subscription_claim_id": claim_id},
-                    {"$set": {
-                        "subscription_claim_id": None,
-                        "status": "awaiting_payment",
-                        "updated_at": _now(),
-                    }},
-                )
-            logger.error("Monthly case subscription creation failed uncertain=%s exception_type=%s", uncertain, type(error).__name__)
-            raise HTTPException(
-                status_code=502,
-                detail="Razorpay could not confirm the monthly subscription. Check its status before retrying.",
-            ) from None
-
-        return {
-            "subscription_id": subscription_id,
-            "plan_id": plan_id,
-            "key_id": CASE_CREATION_RAZORPAY_KEY_ID,
-            "price_paise": CASE_SUBSCRIPTION_PRICE_PAISE,
-            "currency": "INR",
-            "subscription_status": subscription["status"],
-        }
 
     @router.post("/api/billing/subscription/verify")
     async def verify_case_subscription(
@@ -1563,6 +2040,11 @@ def create_case_billing_router(
             }
         if pending.get("status") == "created":
             return {"case_payment_status": "captured", "case_created": True}
+        if not pending.get("active_order_id"):
+            raise HTTPException(
+                status_code=410,
+                detail="Pay-per-case checkout is no longer available. Choose a Go or Pro case quota instead.",
+            )
         if not _payment_configured():
             raise HTTPException(status_code=503, detail=_configuration_message())
         amount = _price()
@@ -1711,6 +2193,21 @@ def create_case_billing_router(
         database: Any = database_dependency,
     ) -> list[dict[str, Any]]:
         payments = await database.case_platform_payments.find({"user_id": user["_id"]}).sort("created_at", DESCENDING).to_list(length=1000)
+        plan_orders = await database.plan_purchase_orders.find({
+            "user_id": user["_id"],
+            "status": {"$ne": "captured"},
+        }).sort("created_at", DESCENDING).to_list(length=1000)
+        payments.extend({
+            "_id": order["_id"],
+            "plan": order.get("plan"),
+            "purpose": f"{order.get('plan', 'plan')}_plan_quota",
+            "amount_paise": order.get("amount_paise", 0),
+            "currency": order.get("currency", "INR"),
+            "payment_status": order.get("status", "pending"),
+            "created_at": order.get("created_at"),
+            "verified_at": order.get("verified_at"),
+        } for order in plan_orders)
+        payments.sort(key=lambda item: item.get("created_at") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
         return [_public_billing_payment(item) for item in payments]
 
     @router.get("/api/billing/history/{payment_id}/receipt")
@@ -1859,10 +2356,21 @@ def create_case_billing_router(
             if event_type in {"payment.authorized", "payment.captured", "payment.failed", "order.paid"}:
                 if not entity:
                     raise ValueError("Platform payment webhook contains no payment entity")
-                order = await database.case_payment_orders.find_one({"razorpay_order_id": entity.get("order_id"), "purpose": "additional_case_creation"})
-                if not order:
-                    raise ValueError("Platform payment webhook references an unknown order")
-                await verify_order_payment(order, entity, "razorpay_webhook", database, reminders_database)
+                plan_order = await database.plan_purchase_orders.find_one({
+                    "razorpay_order_id": entity.get("order_id"),
+                })
+                if plan_order:
+                    await _apply_plan_payment(
+                        database, plan_order, entity, "razorpay_webhook",
+                    )
+                else:
+                    order = await database.case_payment_orders.find_one({
+                        "razorpay_order_id": entity.get("order_id"),
+                        "purpose": "additional_case_creation",
+                    })
+                    if not order:
+                        raise ValueError("Platform payment webhook references an unknown order")
+                    await verify_order_payment(order, entity, "razorpay_webhook", database, reminders_database)
                 event_status = "processed"
             else:
                 event_status = "ignored"

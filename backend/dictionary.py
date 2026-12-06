@@ -280,8 +280,14 @@ async def ensure_dictionary_indexes(database: Any) -> None:
     )
 
 
-def create_dictionary_router(get_database: Any, current_user: Any, require_admin: Any) -> APIRouter:
-    router = APIRouter(tags=["Dictionary"])
+def create_dictionary_router(
+    get_database: Any,
+    current_user: Any,
+    require_admin: Any,
+    require_feature: Any | None = None,
+) -> APIRouter:
+    dependencies = [Depends(require_feature("legal_dictionary"))] if require_feature else []
+    router = APIRouter(tags=["Dictionary"], dependencies=dependencies)
     database_dependency = Depends(get_database)
     user_dependency = Depends(current_user)
     admin_dependency = Depends(require_admin)

@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react'
 import { authRequest } from '../../Auth/authApi.js'
-import DictionaryPage from './DictionaryPage.jsx'
 import IndianCourtDirectory from './IndianCourtDirectory.jsx'
 import './knowledgeHub.css'
 
 const tabs = [
-  ['dictionary', 'Dictionary'],
   ['laws', 'Indian laws'],
   ['saved', 'Saved & progress'],
   ['courts', 'Live Court Boards'],
@@ -28,8 +26,8 @@ function Pagination({ offset, total, loading, onChange }) {
   )
 }
 
-export default function KnowledgeHubPage({ isAdmin = false }) {
-  const [tab, setTab] = useState('dictionary')
+export default function KnowledgeHubPage() {
+  const [tab, setTab] = useState('laws')
   const [lessons, setLessons] = useState([])
   const [bookmarks, setBookmarks] = useState([])
   const [progress, setProgress] = useState([])
@@ -100,22 +98,6 @@ export default function KnowledgeHubPage({ isAdmin = false }) {
     void loadSavedData()
     return () => { active = false }
   }, [tab])
-
-  async function saveBookmark(itemType, itemId) {
-    setError('')
-    setNotice('')
-    try {
-      await authRequest('/api/knowledge/bookmarks', {
-        method: 'POST',
-        body: JSON.stringify({ item_type: itemType, item_id: itemId }),
-      })
-      setNotice('Saved to your personal knowledge list.')
-      if (tab === 'saved') {
-        const response = await authRequest('/api/knowledge/bookmarks')
-        setBookmarks(response.items || [])
-      }
-    } catch (requestError) { setError(requestError.message) }
-  }
 
   async function removeBookmark(itemType, itemId) {
     try {
@@ -253,8 +235,6 @@ export default function KnowledgeHubPage({ isAdmin = false }) {
       {notice && <p className="workspace-alert workspace-success" role="status">{notice}</p>}
 
       {tab === 'courts' && <IndianCourtDirectory />}
-
-      {tab === 'dictionary' && <DictionaryPage isAdmin={isAdmin} onSaveBookmark={saveBookmark} />}
 
       {tab === 'laws' && (
         <section className="knowledge-section">

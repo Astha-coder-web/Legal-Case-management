@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { authRequest } from '../../Auth/authApi.js'
 import {
+  getFirebaseWebConfigurationError,
   isFirebaseWebConfigured,
   isWebPushSupported,
   removeMessagingToken,
@@ -92,7 +93,7 @@ export default function PushNotificationSettings({
     setNotice('')
     try {
       if (!isFirebaseWebConfigured()) {
-        throw new Error('Firebase Web configuration is missing from the frontend environment.')
+        throw new Error(getFirebaseWebConfigurationError())
       }
       if (!serverConfigured) {
         throw new Error('Firebase Admin is not configured on the backend yet.')

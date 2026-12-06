@@ -20,7 +20,7 @@ const encodedConfig = new URL(self.location.href).searchParams.get('config')
 if (encodedConfig) {
   try {
     const firebaseConfig = JSON.parse(atob(encodedConfig))
-    firebase.initializeApp(firebaseConfig)
+    if (!firebase.apps.length) firebase.initializeApp(firebaseConfig)
     const messaging = firebase.messaging()
     messaging.onBackgroundMessage((payload) => {
       const title = payload.notification?.title || 'LegalSmart Reminder'
@@ -32,8 +32,8 @@ if (encodedConfig) {
       }
       return self.registration.showNotification(title, options)
     })
-  } catch {
-    self.registration.unregister()
+  } catch (error) {
+    console.error('Firebase messaging service worker initialization failed:', error.message)
   }
 }
 

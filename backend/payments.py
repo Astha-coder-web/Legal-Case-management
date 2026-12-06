@@ -861,13 +861,21 @@ def _webhook_event_supported(event_type: str) -> bool:
     }
 
 
-def create_payments_router(get_database: Any, current_user: Any, require_admin: Any, is_admin_user: Any) -> APIRouter:
+def create_payments_router(
+    get_database: Any,
+    current_user: Any,
+    require_admin: Any,
+    is_admin_user: Any,
+    require_feature: Any | None = None,
+) -> APIRouter:
     router = APIRouter(tags=["Payments"])
+    protected_dependencies = [Depends(require_feature("payment_management"))] if require_feature else []
+    protected_router = APIRouter(tags=["Payments"], dependencies=protected_dependencies)
     database_dependency = Depends(get_database)
     user_dependency = Depends(current_user)
     admin_dependency = Depends(require_admin)
 
-    @router.get("/api/payments/provider-status")
+    @protected_router.get("/api/payments/provider-status")
     async def provider_status() -> dict[str, Any]:
         return {
             "provider": "razorpay",
@@ -881,7 +889,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             "reason": None if checkout_available() else checkout_unavailable_reason(),
         }
 
-    @router.get("/api/payments/invoices")
+    @protected_router.get("/api/payments/invoices")
     async def list_invoices(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -894,7 +902,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             result.append(_public(invoice))
         return result
 
-    @router.post("/api/payments/invoices", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/invoices", status_code=status.HTTP_201_CREATED)
     async def create_invoice(
         body: InvoiceCreate,
         user: dict[str, Any] = user_dependency,
@@ -941,7 +949,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         await _record_audit(database, user["_id"], "invoice_created", result.inserted_id, {"invoice_number": invoice_number})
         return _public(invoice)
 
-    @router.get("/api/payments/invoices/{invoice_id}")
+    @protected_router.get("/api/payments/invoices/{invoice_id}")
     async def get_invoice(
         invoice_id: str,
         user: dict[str, Any] = user_dependency,
@@ -953,7 +961,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         refunds = await database.payment_refunds.find({"invoice_id": invoice["_id"]}).sort("created_at", DESCENDING).to_list(length=200)
         return {"invoice": _public(invoice), "transactions": [_public(item) for item in transactions], "refunds": [_public(item) for item in refunds]}
 
-    @router.post("/api/payments/invoices/{invoice_id}/share")
+    @protected_router.post("/api/payments/invoices/{invoice_id}/share")
     async def share_invoice(
         invoice_id: str,
         user: dict[str, Any] = user_dependency,
@@ -972,8 +980,8 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         await _record_audit(database, user["_id"], "invoice_payment_link_created", object_id, {"expires_at": expiry.isoformat()})
         return {"url": f"{PUBLIC_APP_URL}/pay/{token}", "expires_at": expiry, "invoice_number": invoice["invoice_number"]}
 
-    @router.post("/api/payments/{invoice_id}/create-order")
-    @router.post("/api/payments/invoices/{invoice_id}/create-order")
+    @protected_router.post("/api/payments/{invoice_id}/create-order")
+    @protected_router.post("/api/payments/invoices/{invoice_id}/create-order")
     async def authenticated_create_order(
         invoice_id: str,
         user: dict[str, Any] = user_dependency,
@@ -982,7 +990,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         invoice = await _get_invoice(database, _object_id(invoice_id), user, False)
         return await _public_payment_order(database, invoice)
 
-    @router.post("/api/payments/invoices/{invoice_id}/manual-payment", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/invoices/{invoice_id}/manual-payment", status_code=status.HTTP_201_CREATED)
     async def record_manual_payment(
         invoice_id: str,
         body: ManualPaymentCreate,
@@ -1029,7 +1037,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         await _record_audit(database, user["_id"], "manual_payment_confirmed", result.inserted_id, {"invoice_id": str(object_id), "amount_paise": body.amount_paise, "method": body.payment_method})
         return _public(payment)
 
-    @router.get("/api/payments/invoices/{invoice_id}/pdf")
+    @protected_router.get("/api/payments/invoices/{invoice_id}/pdf")
     async def download_invoice_pdf(
         invoice_id: str,
         user: dict[str, Any] = user_dependency,
@@ -1078,7 +1086,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         invoice = await _lookup_public_invoice(database, token)
         return await _verify_checkout(database, invoice, body)
 
-    @router.post("/api/payments/verify")
+    @protected_router.post("/api/payments/verify")
     async def verify_checkout(
         body: CheckoutVerification,
         user: dict[str, Any] = user_dependency,
@@ -1092,7 +1100,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             raise HTTPException(status_code=404, detail="Invoice not found")
         return await _verify_checkout(database, invoice, body)
 
-    @router.get("/api/payments/transactions")
+    @protected_router.get("/api/payments/transactions")
     async def list_transactions(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -1101,7 +1109,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         rows = await database.payments.find(query).sort("created_at", DESCENDING).to_list(length=2000)
         return [_public(item) for item in rows]
 
-    @router.post("/api/payments/received", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/received", status_code=status.HTTP_201_CREATED)
     async def record_received_payment(
         body: ReceivedPaymentCreate,
         idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -1172,7 +1180,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         })
         return _public(payment)
 
-    @router.get("/api/payments/summary")
+    @protected_router.get("/api/payments/summary")
     async def payment_summary(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -1191,7 +1199,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             "open_invoice_count": sum(int(item.get("outstanding_amount_paise", 0)) > 0 for item in invoice_rows),
         }
 
-    @router.get("/api/payments/transactions/{payment_id}/receipt")
+    @protected_router.get("/api/payments/transactions/{payment_id}/receipt")
     async def download_payment_receipt(
         payment_id: str,
         user: dict[str, Any] = user_dependency,
@@ -1219,8 +1227,8 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             raise HTTPException(status_code=404, detail="Receipt not found")
         return _pdf_response(invoice, payment)
 
-    @router.post("/api/payments/{payment_id}/refund", status_code=status.HTTP_201_CREATED)
-    @router.post("/api/payments/transactions/{payment_id}/refund", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/{payment_id}/refund", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/transactions/{payment_id}/refund", status_code=status.HTTP_201_CREATED)
     async def create_refund(
         payment_id: str,
         body: RefundCreate,
@@ -1280,7 +1288,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         await _record_audit(database, payment["lawyer_id"], "razorpay_refund_requested", refund["_id"], {"payment_id": str(payment["_id"]), "amount_paise": body.amount_paise})
         return _public(refund)
 
-    @router.get("/api/payments/expenses")
+    @protected_router.get("/api/payments/expenses")
     async def list_expenses(
         include_voided: bool = False,
         user: dict[str, Any] = user_dependency,
@@ -1292,7 +1300,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         expenses = await database.expenses.find(query).sort("expense_date", DESCENDING).to_list(length=2000)
         return [_public(item) for item in expenses]
 
-    @router.post("/api/payments/expenses", status_code=status.HTTP_201_CREATED)
+    @protected_router.post("/api/payments/expenses", status_code=status.HTTP_201_CREATED)
     async def create_expense(
         body: ExpenseCreate,
         user: dict[str, Any] = user_dependency,
@@ -1316,7 +1324,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
         await _record_audit(database, user["_id"], "expense_created", result.inserted_id, {"amount_paise": body.amount_paise, "category": body.category})
         return _public(expense)
 
-    @router.delete("/api/payments/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
+    @protected_router.delete("/api/payments/expenses/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)
     async def void_expense(
         expense_id: str,
         user: dict[str, Any] = user_dependency,
@@ -1331,7 +1339,7 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             raise HTTPException(status_code=404, detail="Expense not found")
         await _record_audit(database, user["_id"], "expense_voided", object_id)
 
-    @router.get("/api/payments/transactions/{payment_id}")
+    @protected_router.get("/api/payments/transactions/{payment_id}")
     async def get_payment(
         payment_id: str,
         user: dict[str, Any] = user_dependency,
@@ -1396,5 +1404,6 @@ def create_payments_router(get_database: Any, current_user: Any, require_admin: 
             logger.error("Razorpay webhook processing failed exception_type=%s", type(error).__name__)
             raise HTTPException(status_code=500, detail="Verified Razorpay event needs retry or reconciliation") from None
 
+    router.include_router(protected_router)
     return router
 

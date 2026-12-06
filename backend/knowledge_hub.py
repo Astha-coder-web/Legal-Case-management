@@ -223,8 +223,22 @@ async def _consume_provider_quota(
             raise HTTPException(status_code=429, detail=limit_message)
 
 
-def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
+def create_knowledge_router(
+    get_database: Any,
+    current_user: Any,
+    require_feature: Any | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/api/knowledge", tags=["Legal Knowledge Hub"])
+    dictionary_dependencies = [Depends(require_feature("legal_dictionary"))] if require_feature else []
+    pro_dependencies = [Depends(require_feature("legal_knowledge_hub"))] if require_feature else []
+    dictionary_router = APIRouter(
+        tags=["Legal Knowledge Hub"],
+        dependencies=dictionary_dependencies,
+    )
+    pro_router = APIRouter(
+        tags=["Legal Knowledge Hub"],
+        dependencies=pro_dependencies,
+    )
     database_dependency = Depends(get_database)
     user_dependency = Depends(current_user)
 
@@ -238,7 +252,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             "case_search": "IndiaCode judgments by Act and provision",
         }
 
-    @router.get("/dictionary")
+    @dictionary_router.get("/dictionary")
     async def search_dictionary(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -257,7 +271,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
         items = await database.knowledge_terms.find(query).sort("term", ASCENDING).skip(offset).limit(limit).to_list(length=limit)
         return {"items": [_term_document(item) for item in items], "total": total, "limit": limit, "offset": offset}
 
-    @router.get("/dictionary/{term_key}")
+    @dictionary_router.get("/dictionary/{term_key}")
     async def get_dictionary_term(
         term_key: str,
         user: dict[str, Any] = user_dependency,
@@ -359,7 +373,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             "sources": [],
         }
 
-    @router.get("/laws/subjects")
+    @pro_router.get("/laws/subjects")
     async def list_law_subjects(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -371,7 +385,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_list_field="results",
         )
 
-    @router.get("/laws/search")
+    @pro_router.get("/laws/search")
     async def search_laws(
         q: str = Query(min_length=2, max_length=160),
         kind: Literal["act", "section", "rule", "listed"] | None = None,
@@ -391,7 +405,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_list_field="results",
         )
 
-    @router.get("/laws/acts")
+    @pro_router.get("/laws/acts")
     async def list_acts(
         q: str = Query(default="", max_length=120),
         ministry: str | None = Query(default=None, max_length=120),
@@ -425,7 +439,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_list_field="acts",
         )
 
-    @router.get("/laws/acts/{act_id}")
+    @pro_router.get("/laws/acts/{act_id}")
     async def get_act(
         act_id: str,
         user: dict[str, Any] = user_dependency,
@@ -440,7 +454,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_fields=("act",),
         )
 
-    @router.get("/laws/acts/{act_id}/provisions/{unit}/{number}")
+    @pro_router.get("/laws/acts/{act_id}/provisions/{unit}/{number}")
     async def get_provision(
         act_id: str,
         unit: Literal["section", "article", "rule"],
@@ -469,7 +483,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_fields=(unit, "section") if unit == "article" else (unit,),
         )
 
-    @router.get("/case-law/search")
+    @pro_router.get("/case-law/search")
     async def search_case_law(
         act: str = Query(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$"),
         section: str = Query(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9-]+$"),
@@ -490,7 +504,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             expected_list_field="judgments",
         )
 
-    @router.get("/lessons/daily-word")
+    @pro_router.get("/lessons/daily-word")
     async def daily_word(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -502,7 +516,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
         day_number = (today - date(2025, 1, 1)).days
         return {"date": today.isoformat(), "term": _term_document(terms[day_number % len(terms)])}
 
-    @router.get("/lessons")
+    @pro_router.get("/lessons")
     async def list_lessons(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -510,7 +524,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
         lessons = await database.knowledge_lessons.find({}).sort("title", ASCENDING).to_list(length=100)
         return {"items": [_lesson_document(lesson) for lesson in lessons], "total": len(lessons)}
 
-    @router.get("/lessons/{lesson_key}")
+    @pro_router.get("/lessons/{lesson_key}")
     async def get_lesson(
         lesson_key: str,
         user: dict[str, Any] = user_dependency,
@@ -521,7 +535,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             raise HTTPException(status_code=404, detail="Lesson not found")
         return _lesson_document(lesson)
 
-    @router.post("/lessons/{lesson_key}/quiz")
+    @pro_router.post("/lessons/{lesson_key}/quiz")
     async def submit_quiz(
         lesson_key: str,
         body: QuizSubmission,
@@ -574,7 +588,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             ],
         }
 
-    @router.get("/progress")
+    @pro_router.get("/progress")
     async def get_learning_progress(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -588,7 +602,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             "total": len(progress),
         }
 
-    @router.get("/bookmarks")
+    @pro_router.get("/bookmarks")
     async def list_bookmarks(
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
@@ -609,7 +623,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
             })
         return {"items": items, "total": len(items)}
 
-    @router.post("/bookmarks", status_code=status.HTTP_201_CREATED)
+    @pro_router.post("/bookmarks", status_code=status.HTTP_201_CREATED)
     async def save_bookmark(
         body: BookmarkRequest,
         user: dict[str, Any] = user_dependency,
@@ -634,7 +648,7 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
                 pass
         return {"saved": True, "item_type": body.item_type, "item_id": body.item_id}
 
-    @router.delete("/bookmarks/{item_type}/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+    @pro_router.delete("/bookmarks/{item_type}/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
     async def delete_bookmark(
         item_type: Literal["term", "lesson"],
         item_id: str,
@@ -644,6 +658,8 @@ def create_knowledge_router(get_database: Any, current_user: Any) -> APIRouter:
         bookmark_key = f"{user['_id']}:{item_type}:{item_id}"
         await database.knowledge_bookmarks.delete_one({"bookmark_key": bookmark_key, "user_id": user["_id"]})
 
+    router.include_router(dictionary_router)
+    router.include_router(pro_router)
     return router
 
 

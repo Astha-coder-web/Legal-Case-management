@@ -2,6 +2,7 @@ import { useState } from 'react'
 import packageInfo from '../../../package.json'
 import { authRequest } from '../../Auth/authApi.js'
 import { useAuth } from '../../Auth/useAuth.js'
+import PlanPricingGrid from './PlanPricingGrid.jsx'
 import PushNotificationSettings from './PushNotificationSettings.jsx'
 import SecuritySettingsPage from './SecuritySettingsPage.jsx'
 import './settingsPage.css'
@@ -13,6 +14,7 @@ const sections = [
   ['appearance', 'Appearance', '◐'],
   ['region', 'Language & Region', '⌖'],
   ['professional', 'Professional Details', '§'],
+  ['subscription', 'My Plan & Subscription', '◇'],
   ['payments', 'Payment Preferences', '₹'],
   ['help', 'Help & Support', '?'],
 ]
@@ -32,6 +34,24 @@ const notificationItems = [
 const timeZones = typeof Intl.supportedValuesOf === 'function'
   ? Intl.supportedValuesOf('timeZone')
   : ['Asia/Kolkata', 'UTC', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'America/New_York']
+
+function dateLabel(value) {
+  if (!value) return 'Not applicable'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Not available' : date.toLocaleDateString('en-IN')
+}
+
+function priceLabel(amount, currency = 'INR') {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency,
+    maximumFractionDigits: 2,
+  }).format(Number(amount || 0) / 100)
+}
+
+function transactionStatus(value) {
+  return String(value || 'pending').replaceAll('_', ' ')
+}
 
 function defaults() {
   return {
@@ -63,8 +83,12 @@ export default function SettingsPage({
   themeMode,
   onAppearanceChange,
   onSettingsChange,
+  billingUsage,
+  billingHistory = [],
+  onSelectPlan,
+  onOpenPlans,
 }) {
-  const { logout, updateUser, busy: authBusy, error: authError } = useAuth()
+  const { logout, updateUser, setPage, busy: authBusy, error: authError } = useAuth()
   const [activeSection, setActiveSection] = useState('profile')
   const [profile, setProfile] = useState(() => ({ ...defaults().profile, ...(settings?.profile || {}) }))
   const [notifications, setNotifications] = useState(() => ({ ...defaults().notification_preferences, ...(settings?.notification_preferences || {}) }))
@@ -305,6 +329,39 @@ export default function SettingsPage({
                 </div>
                 <SaveButton busy={saving} />
               </form>}
+            </section>}
+
+            {activeSection === 'subscription' && <section className="settings-section">
+              <div className="settings-section-heading"><div><span className="eyebrow">PLAN &amp; USAGE</span><h3>My Plan &amp; Subscription</h3><p>Review your case quota, available features, and LegalSmart plan payments.</p></div><button className="secondary-button" onClick={onOpenPlans} type="button">Plans &amp; pricing</button></div>
+              <div className="settings-card plan-settings-overview">
+                <div><span>Current plan</span><strong>{billingUsage?.plan_name || 'Free'}</strong></div>
+                <div><span>Subscription status</span><strong>{billingUsage?.legacy_subscription?.status || (billingUsage?.plan_status === 'exhausted' ? 'Quota used · renewal needed' : billingUsage?.plan_status || 'Active')}</strong></div>
+                <div><span>Cases used</span><strong>{billingUsage?.case_limit === null ? `${billingUsage?.total_cases_created || 0} · Unlimited` : `${billingUsage?.plan_cases_used ?? billingUsage?.free_cases_used ?? 0} / ${billingUsage?.plan_case_limit ?? billingUsage?.free_case_limit ?? 5}`}</strong></div>
+                <div><span>Cases remaining</span><strong>{billingUsage?.case_limit === null ? 'Unlimited' : billingUsage?.plan_cases_remaining ?? billingUsage?.free_cases_remaining ?? 0}</strong></div>
+                <div><span>Started</span><strong>{dateLabel(billingUsage?.plan_started_at)}</strong></div>
+                <div><span>Expires</span><strong>{dateLabel(billingUsage?.legacy_subscription?.current_period_end)}</strong></div>
+              </div>
+              {billingUsage?.plan_status === 'exhausted' && <p className="plan-exhausted-message" role="status">Your paid features and case creation are paused until you renew or upgrade. Saved cases, clients, and payment records are preserved.</p>}
+              <div className="settings-card plan-settings-features">
+                <div><span className="eyebrow">FEATURES INCLUDED</span><strong>{billingUsage?.plan_name || 'Free'}</strong></div>
+                <ul>{(billingUsage?.plan === 'legacy_unlimited'
+                  ? ['Unlimited case creation while the current paid period is active']
+                  : billingUsage?.plans?.find((item) => item.key === billingUsage?.plan)?.features || billingUsage?.plans?.[0]?.features || []
+                ).map((feature) => <li key={feature}>{feature}</li>)}</ul>
+                {billingUsage?.plan === 'legacy_unlimited' && <button className="secondary-button" onClick={() => setPage('payments')} type="button">Manage legacy renewal</button>}
+              </div>
+              <div className="settings-card plan-settings-history">
+                <div className="plan-settings-history-heading"><div><span className="eyebrow">BILLING</span><strong>Payment history</strong></div><span>{billingHistory.length} transaction{billingHistory.length === 1 ? '' : 's'}</span></div>
+                {billingHistory.length ? billingHistory.slice(0, 8).map((transaction) => <div className="plan-history-row" key={transaction.id}>
+                  <div><strong>{transaction.plan ? `${transaction.plan.toUpperCase()} plan quota` : transaction.purpose?.replaceAll('_', ' ') || 'LegalSmart payment'}</strong><small>{dateLabel(transaction.verified_at || transaction.created_at)}</small></div>
+                  <span>{priceLabel(transaction.amount_paise, transaction.currency || 'INR')}</span>
+                  <span className={`settings-status is-${transaction.payment_status || 'pending'}`}>{transactionStatus(transaction.payment_status)}</span>
+                </div>) : <p className="plan-history-empty">No LegalSmart plan payments have been recorded.</p>}
+              </div>
+              <div className="settings-card plan-settings-available">
+                <div className="settings-section-heading"><div><span className="eyebrow">AVAILABLE PLANS</span><h3>Choose a plan</h3><p>Go and Pro are one-time case quotas and renew only after their cases are used.</p></div></div>
+                <PlanPricingGrid onSelectPlan={onSelectPlan} usage={billingUsage} />
+              </div>
             </section>}
 
             {activeSection === 'payments' && <section className="settings-section">

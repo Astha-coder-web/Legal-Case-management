@@ -3,20 +3,30 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 import { useAuth } from '../../Auth/useAuth.js'
 import { authRequest, fetchAllPages } from '../../Auth/authApi.js'
 import CasesPage from './CasesPage.jsx'
-import CasePaymentDialog from './CasePaymentDialog.jsx'
 import CaseUsageBanner from './CaseUsageBanner.jsx'
 import ClientsPage from './ClientsPage.jsx'
 import CreateCasePage from './CreateCasePage.jsx'
 import DashboardHome from './DashboardHome.jsx'
+import DictionaryPage from './DictionaryPage.jsx'
 import KnowledgeHubPage from './KnowledgeHubPage.jsx'
 import LegalDataReviewPage from './LegalDataReviewPage.jsx'
 import PaymentsPage from './PaymentsPage.jsx'
+import PlansPage from './PlansPage.jsx'
+import PlanPurchaseDialog from './PlanPurchaseDialog.jsx'
+import PlanUpgradePrompt from './PlanUpgradePrompt.jsx'
 import PdfTranslatorPage from './PdfTranslatorPage.jsx'
 import SettingsPage from './SettingsPage.jsx'
 import { formatUserDate } from './formatUserDate.js'
 import Sidebar from './Sidebar.jsx'
 import ThemeToggle from '../ThemeToggle.jsx'
+import {
+  getFirebaseWebConfigurationError,
+  isWebPushSupported,
+  requestMessagingToken,
+} from '../../notifications/firebaseClient.js'
 import './dashboard.css'
+
+const FCM_DEVICE_ID_STORAGE_KEY = 'legalsmart-fcm-device-id'
 
 const pageTitles = {
   '': 'Overview',
@@ -25,7 +35,9 @@ const pageTitles = {
   'edit-case': 'Edit case',
   cases: 'All cases',
   payments: 'Payments & billing',
+  plans: 'Plans & pricing',
   clients: 'All clients',
+  dictionary: 'Dictionary',
   knowledge: 'Legal knowledge hub',
   'legal-review': 'Legal data review',
   'translate-pdf': 'Translate legal documents',
@@ -33,7 +45,7 @@ const pageTitles = {
 }
 
 const validDashboardPages = new Set([
-  'overview', 'create-case', 'cases', 'payments', 'clients', 'knowledge',
+  'overview', 'create-case', 'cases', 'payments', 'plans', 'clients', 'dictionary', 'knowledge',
   'legal-review', 'translate-pdf', 'settings',
 ])
 
@@ -48,10 +60,17 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [invoices, setInvoices] = useState([])
   const [transactions, setTransactions] = useState([])
   const [expenses, setExpenses] = useState([])
+  const [profiles, setProfiles] = useState([])
+  const [allProfileCases, setAllProfileCases] = useState([])
+  const [allProfileClients, setAllProfileClients] = useState([])
+  const [profileOverview, setProfileOverview] = useState([])
+  const [activeProfileId, setActiveProfileId] = useState('')
   const [paymentProviderStatus, setPaymentProviderStatus] = useState({})
   const [caseBillingUsage, setCaseBillingUsage] = useState(null)
   const [caseBillingHistory, setCaseBillingHistory] = useState([])
   const [casePaymentRequest, setCasePaymentRequest] = useState(null)
+  const [planPurchase, setPlanPurchase] = useState(null)
+  const [upgradePrompt, setUpgradePrompt] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -92,17 +111,21 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   }, [currentPage])
 
   const loadWorkspace = useCallback(async () => {
-    // Load all pages for each collection
-    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingUsage, billingHistory] = await Promise.all([
+    const billingUsage = await authRequest('/api/billing/usage')
+    const paymentManagementAvailable = billingUsage.admin_exempt || billingUsage.feature_access?.payment_management
+    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, profileData, accountCases, accountClients, profileOverviewData] = await Promise.all([
       fetchAllPages('/api/cases'),
       fetchAllPages('/api/clients'),
-      fetchAllPages('/api/payments'),
-      authRequest('/api/payments/invoices'),
-      authRequest('/api/payments/transactions'),
-      authRequest('/api/payments/expenses?include_voided=true'),
-      authRequest('/api/payments/provider-status'),
-      authRequest('/api/billing/usage'),
+      paymentManagementAvailable ? fetchAllPages('/api/payments') : Promise.resolve([]),
+      paymentManagementAvailable ? authRequest('/api/payments/invoices') : Promise.resolve([]),
+      paymentManagementAvailable ? authRequest('/api/payments/transactions') : Promise.resolve([]),
+      paymentManagementAvailable ? authRequest('/api/payments/expenses?include_voided=true') : Promise.resolve([]),
+      paymentManagementAvailable ? authRequest('/api/payments/provider-status') : Promise.resolve({}),
       authRequest('/api/billing/history'),
+      authRequest('/api/profiles'),
+      fetchAllPages('/api/cases?all_profiles=true'),
+      fetchAllPages('/api/clients?all_profiles=true'),
+      authRequest('/api/profiles/overview'),
     ])
     setCases(loadedCases)
     setClients(loadedClients)
@@ -113,6 +136,14 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     setPaymentProviderStatus(providerStatus)
     setCaseBillingUsage(billingUsage)
     setCaseBillingHistory(billingHistory)
+    setProfiles(profileData.items || [])
+    setAllProfileCases(accountCases)
+    setAllProfileClients(accountClients)
+    setProfileOverview(profileOverviewData.items || [])
+    setActiveProfileId(profileData.active_profile_id || '')
+    if (profileData.active_profile_id) {
+      window.localStorage.setItem('legalsmart-active-profile', profileData.active_profile_id)
+    }
     return { billingUsage }
   }, [])
 
@@ -172,22 +203,123 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     }
   }, [settingsLoaded, settings])
 
+  async function switchProfile(profileId) {
+    if (!profileId || profileId === activeProfileId) return
+    setSaving(true)
+    setError('')
+    try {
+      await authRequest(`/api/profiles/${profileId}/switch`, { method: 'POST' })
+      window.localStorage.setItem('legalsmart-active-profile', profileId)
+      setActiveProfileId(profileId)
+      await loadWorkspace()
+      setNotice('Profile switched.')
+    } catch (switchError) {
+      setError(switchError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function createProfile() {
+    const name = window.prompt('Profile name')
+    if (!name?.trim()) return
+    const category = window.prompt('Practice area / category', 'General')?.trim() || 'General'
+    setSaving(true)
+    setError('')
+    try {
+      const profile = await authRequest('/api/profiles', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(),
+          description: '',
+          category,
+          image_url: '',
+        }),
+      })
+      window.localStorage.setItem('legalsmart-active-profile', profile.id)
+      setActiveProfileId(profile.id)
+      await loadWorkspace()
+      setNotice('Profile created and selected.')
+    } catch (createError) {
+      setError(createError.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function enableNotifications() {
-    if (settings?.notification_preferences?.hearing_reminders_in_app === false) {
-      setPage('settings')
-      return
-    }
-    if (!('Notification' in window)) {
-      setNotificationPermission('unsupported')
-      return
-    }
-    const permission = await Notification.requestPermission()
-    setNotificationPermission(permission)
-    if (permission === 'granted') {
-      setNotice('Browser reminders are enabled while this dashboard is open.')
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      if (!('Notification' in window)) {
+        setNotificationPermission('unsupported')
+        throw new Error('This browser does not support notifications.')
+      }
+      const configurationError = getFirebaseWebConfigurationError()
+      if (configurationError) throw new Error(configurationError)
+      if (!await isWebPushSupported()) {
+        setNotificationPermission('unsupported')
+        throw new Error('This browser does not support Firebase Web Push over its current connection.')
+      }
+      if (notificationPermission === 'denied') {
+        throw new Error('Notifications are blocked. Allow notifications in browser settings, then try again.')
+      }
+
+      const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+      const isStandalone = navigator.standalone === true
+        || window.matchMedia('(display-mode: standalone)').matches
+      if (isIos && !isStandalone) {
+        throw new Error('On iPhone or iPad, add LegalSmart to the Home Screen before enabling notifications.')
+      }
+
+      const pushStatus = await authRequest('/api/notifications/status')
+      if (!pushStatus.configured) {
+        throw new Error('Firebase Admin notifications are not configured on the server.')
+      }
+
+      const permission = notificationPermission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission()
+      setNotificationPermission(permission)
+      if (permission !== 'granted') {
+        throw new Error('Notification permission was not granted.')
+      }
+
+      const token = await requestMessagingToken()
+      if (!token) {
+        throw new Error('Firebase did not return a notification registration token.')
+      }
+
+      const deviceType = /iPad|iPhone|iPod/.test(navigator.userAgent)
+        ? 'ios'
+        : /Android/i.test(navigator.userAgent)
+          ? 'android'
+          : 'web'
+      const device = await authRequest('/api/notifications/devices', {
+        method: 'POST',
+        body: JSON.stringify({ fcm_token: token, device_type: deviceType }),
+      })
+      window.localStorage.setItem(FCM_DEVICE_ID_STORAGE_KEY, device.id)
+
+      const savedPreferences = await authRequest('/api/settings/notifications', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...(settings?.notification_preferences || {}),
+          hearing_reminders_in_app: true,
+          push_hearing_reminders: true,
+        }),
+      })
+      setNotice('FCM push notifications are enabled for this device.')
       setError('')
-    } else {
-      setError('Notifications were not enabled. Keep this dashboard open to see reminder alerts here.')
+      onSettingsChange({ notification_preferences: savedPreferences })
+      return savedPreferences
+    } catch (enableError) {
+      setError(enableError.message)
+      return null
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -225,13 +357,15 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         { method: activeEditingCase ? 'PUT' : 'POST', body: JSON.stringify(caseFields) },
       )
     } catch (saveError) {
-      const paymentRequired = saveError.status === 402 && saveError.payload?.detail?.code === 'CASE_PAYMENT_REQUIRED'
+      const paymentRequired = saveError.status === 402 && saveError.payload?.detail?.code === 'CASE_PLAN_REQUIRED'
       if (paymentRequired) {
-        setCasePaymentRequest({
+        const pendingCase = {
           id: saveError.payload.detail.pending_case_request_id,
           case_name: caseFields.case_name,
           attachments,
-        })
+        }
+        setCasePaymentRequest(pendingCase)
+        setUpgradePrompt({ feature: 'case_limit', pendingCase })
         setSaving(false)
         return
       }
@@ -250,13 +384,14 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         })
       }
       const { billingUsage } = await loadWorkspace()
-      const freeQuotaUsed = !activeEditingCase
+      const quotaUsed = !activeEditingCase
         && !billingUsage.admin_exempt
-        && billingUsage.free_cases_remaining === 0
+        && billingUsage.plan !== 'legacy_unlimited'
+        && billingUsage.plan_cases_remaining === 0
       setNotice(activeEditingCase
         ? 'Case updated.'
-        : freeQuotaUsed
-          ? 'Your fifth free case was saved. You can continue with an additional case after its payment is confirmed.'
+        : quotaUsed
+          ? `Your ${billingUsage.plan_name} case quota is used. Renew or upgrade your plan to create more cases.`
           : 'Case saved with its hearing reminder.')
       setEditingCase(null)
       navigate('/dashboard/cases')
@@ -286,15 +421,34 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     }
     try {
       await loadWorkspace()
-      setNotice(`Payment verified and case saved.${attachmentError}`)
+      setNotice(`Plan payment verified and case saved.${attachmentError}`)
       setError('')
       setEditingCase(null)
+      setCasePaymentRequest(null)
       setPage('cases')
     } catch (reloadError) {
       setError(`The case was saved, but workspace refresh failed: ${reloadError.message}${attachmentError}`)
     }
   }
 
+  async function completePlanPurchase(purchase, pendingCase) {
+    try {
+      await loadWorkspace()
+      if (pendingCase) {
+        const fulfilled = await authRequest(
+          `/api/billing/pending-cases/${encodeURIComponent(pendingCase.id)}/fulfill`,
+          { method: 'POST', body: JSON.stringify({}) },
+        )
+        await completePaidCase(fulfilled.case)
+        return
+      }
+      setNotice(`${purchase.plan_name} is active with ${purchase.cases_remaining} case creations remaining. Renew only after the quota is used.`)
+      setError('')
+    } catch (purchaseError) {
+      setError(purchaseError.message)
+      throw purchaseError
+    }
+  }
   async function deleteCase(item) {
     if (!window.confirm(`Delete "${item.case_name}" and its attached files and reminder?`)) return
     setError('')
@@ -353,6 +507,20 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     if (await saveRecord('/api/payments', data, 'Payment record saved.')) onSaved?.()
   }
 
+  async function saveDictionaryBookmark(itemType, itemId) {
+    setError('')
+    setNotice('')
+    try {
+      await authRequest('/api/knowledge/bookmarks', {
+        method: 'POST',
+        body: JSON.stringify({ item_type: itemType, item_id: itemId }),
+      })
+      setNotice('Saved to your personal knowledge list.')
+    } catch (saveError) {
+      setError(saveError.message)
+    }
+  }
+
   function renderPage() {
     if (loading) {
       return <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
@@ -375,7 +543,9 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
       case 'cases':
         return (
           <CasesPage
-            cases={cases}
+            cases={allProfileCases}
+            clients={allProfileClients}
+            profiles={profileOverview}
             region={settings?.language_preferences}
             onCreate={() => {
               setEditingCase(null)
@@ -407,8 +577,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         />
       case 'clients':
         return <ClientsPage busy={saving} clients={clients} onSave={saveClient} />
+      case 'dictionary':
+        return <DictionaryPage
+          isAdmin={user?.is_admin}
+          onSaveBookmark={saveDictionaryBookmark}
+        />
       case 'knowledge':
-        return <KnowledgeHubPage isAdmin={user?.is_admin} />
+        return <KnowledgeHubPage />
       case 'legal-review':
         return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} onNavigate={setPage} payments={payments} region={settings?.language_preferences} />
       case 'translate-pdf':
@@ -488,7 +663,9 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     if (path.endsWith('/create-case')) return 'create-case'
     if (path.endsWith('/clients')) return 'clients'
     if (path.endsWith('/payments')) return 'payments'
-    if (path.endsWith('/knowledge') || path.endsWith('/dictionary')) return 'knowledge'
+    if (path.endsWith('/plans')) return 'plans'
+    if (path.endsWith('/dictionary')) return 'dictionary'
+    if (path.endsWith('/knowledge')) return 'knowledge'
     if (path.endsWith('/translate-pdf')) return 'translate-pdf'
     if (path.endsWith('/legal-review')) return 'legal-review'
     if (path.endsWith('/settings')) return 'settings'
@@ -496,6 +673,10 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   }
 
   const activePage = getActivePage()
+  const canAccessFeature = (feature) => Boolean(
+    caseBillingUsage?.admin_exempt || caseBillingUsage?.feature_access?.[feature],
+  )
+  const beginPlanPurchase = (plan, pendingCase = null) => setPlanPurchase({ plan, pendingCase })
 
   if (loading) {
     return (
@@ -515,20 +696,42 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           <h1>Welcome, {user?.name || 'there'}</h1>
         </div>
         <div className="workspace-header-actions">
+          <label className="profile-selector">
+            <span className="sr-only">Active profile</span>
+            <select
+              aria-label="Active profile"
+              disabled={saving}
+              onChange={(event) => switchProfile(event.target.value)}
+              value={activeProfileId}
+            >
+              {profiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name} · {profile.category}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="secondary-button profile-create-button"
+            disabled={saving}
+            onClick={createProfile}
+            type="button"
+          >
+            + Profile
+          </button>
           <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
           {activePage !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
           <button
             className={`notification-button${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
-            disabled={settingsLoaded && settings?.notification_preferences?.hearing_reminders_in_app !== false && (notificationPermission === 'granted' || notificationPermission === 'unsupported')}
+            disabled={saving}
             onClick={enableNotifications}
             type="button"
           >
             <span aria-hidden="true">♧</span>
             {settings?.notification_preferences?.hearing_reminders_in_app === false
-              ? 'Reminders off in Settings'
+              ? 'Enable reminders'
               : notificationPermission === 'granted' ? 'Reminders on' : 'Enable reminders'}
             <span aria-hidden="true">{notificationPermission === 'granted' ? '🔔' : '🔕'}</span>
-            {notificationPermission === 'granted' ? 'Reminders on' : 'Enable reminders'}
           </button>
           <button
             className="text-button dashboard-logout"
@@ -542,7 +745,12 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
       </header>
 
       <div className="workspace-layout">
-        <Sidebar isAdmin={user?.is_admin} onNavigate={handleNavigate} page={activePage} />
+        <Sidebar
+          featureAccess={caseBillingUsage?.feature_access}
+          isAdmin={user?.is_admin}
+          onNavigate={handleNavigate}
+          page={activePage}
+        />
         <section className="workspace-main" aria-label={pageTitles[activePage] || 'Dashboard'}>
           {(error || notificationLinkError || settingsError || authError) && (
             <p className="workspace-alert workspace-error" role="alert">{authError || error || notificationLinkError || settingsError}</p>
@@ -557,7 +765,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               <button aria-label="Dismiss reminder" onClick={() => setReminderMessage('')} type="button">×</button>
             </div>
           )}
-          <CaseUsageBanner usage={caseBillingUsage} onOpenBilling={() => setPage('payments')} />
+          <CaseUsageBanner usage={caseBillingUsage} onOpenBilling={() => handleNavigate('plans')} />
 
           <Routes>
             <Route index element={
@@ -595,7 +803,9 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                     state={{ notificationCaseId: notificationCaseItem.id }}
                   />
                 : <CasesPage
-                    cases={cases}
+                    cases={allProfileCases}
+                    clients={allProfileClients}
+                    profiles={profileOverview}
                     onCreate={() => {
                       setEditingCase(null)
                       navigate('/dashboard/create-case')
@@ -608,7 +818,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                   />
             } />
             <Route path="payments" element={
-              <PaymentsPage
+              canAccessFeature('payment_management') ? <PaymentsPage
                 busy={saving}
                 billingHistory={caseBillingHistory}
                 billingUsage={caseBillingUsage}
@@ -625,8 +835,14 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 onDelete={deletePayment}
                 payments={payments}
                 transactions={transactions}
+              /> : <PlanUpgradePrompt
+                feature="payment_management"
+                onClose={() => handleNavigate('overview')}
+                onSelectPlan={(plan) => beginPlanPurchase(plan)}
+                usage={caseBillingUsage}
               />
             } />
+            <Route path="plans" element={<PlansPage onSelectPlan={(plan) => beginPlanPurchase(plan)} usage={caseBillingUsage} />} />
             <Route path="clients" element={
               <ClientsPage
                 busy={saving}
@@ -636,8 +852,25 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 onDelete={deleteClient}
               />
             } />
-            <Route path="knowledge" element={<KnowledgeHubPage isAdmin={user?.is_admin} />} />
-            <Route path="dictionary" element={<Navigate to="/dashboard/knowledge" replace />} />
+            <Route path="knowledge" element={
+              canAccessFeature('legal_knowledge_hub') ? <KnowledgeHubPage /> : <PlanUpgradePrompt
+                feature="legal_knowledge_hub"
+                onClose={() => handleNavigate('overview')}
+                onSelectPlan={(plan) => beginPlanPurchase(plan)}
+                usage={caseBillingUsage}
+              />
+            } />
+            <Route path="dictionary" element={
+              canAccessFeature('legal_dictionary') ? <DictionaryPage
+                isAdmin={user?.is_admin}
+                onSaveBookmark={saveDictionaryBookmark}
+              /> : <PlanUpgradePrompt
+                feature="legal_dictionary"
+                onClose={() => handleNavigate('overview')}
+                onSelectPlan={(plan) => beginPlanPurchase(plan)}
+                usage={caseBillingUsage}
+              />
+            } />
             <Route path="translate-pdf" element={<PdfTranslatorPage />} />
             <Route path="legal-review" element={
               user?.is_admin
@@ -646,7 +879,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             } />
             <Route path="settings" element={
               <SettingsPage
+                billingHistory={caseBillingHistory}
+                billingUsage={caseBillingUsage}
+                onOpenPlans={() => handleNavigate('plans')}
                 onAppearanceChange={onAppearanceChange}
+                onSelectPlan={(plan) => beginPlanPurchase(plan)}
                 onSettingsChange={onSettingsChange}
                 settings={settings}
                 settingsLoaded={settingsLoaded}
@@ -659,10 +896,20 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           </Routes>
         </section>
       </div>
-      {casePaymentRequest && <CasePaymentDialog
-        onClose={() => setCasePaymentRequest(null)}
-        onComplete={completePaidCase}
-        pendingCase={casePaymentRequest}
+      {upgradePrompt && <PlanUpgradePrompt
+        feature={upgradePrompt.feature}
+        onClose={() => setUpgradePrompt(null)}
+        onSelectPlan={(plan) => {
+          beginPlanPurchase(plan, upgradePrompt.pendingCase)
+          setUpgradePrompt(null)
+        }}
+        usage={caseBillingUsage}
+      />}
+      {planPurchase && <PlanPurchaseDialog
+        onClose={() => setPlanPurchase(null)}
+        onComplete={completePlanPurchase}
+        pendingCase={planPurchase.pendingCase}
+        plan={planPurchase.plan}
         usage={caseBillingUsage}
       />}
 

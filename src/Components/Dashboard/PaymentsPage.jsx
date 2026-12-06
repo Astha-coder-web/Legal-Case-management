@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import { authBlobRequest, authRequest } from '../../Auth/authApi.js'
-import CasePaymentDialog from './CasePaymentDialog.jsx'
 import { formatUserDate } from './formatUserDate.js'
 import './payments.css'
 
@@ -91,6 +90,24 @@ export default function PaymentsPage({
       setError(cancelError.message)
     } finally {
       setCancellingSubscription(false)
+    }
+  }
+
+  async function finishPaidCase(pendingCase) {
+    setWorking(true)
+    setError('')
+    setMessage('')
+    try {
+      await authRequest('/api/billing/case-payment/fulfill', {
+        method: 'POST',
+        body: JSON.stringify({ pending_case_request_id: pendingCase.id }),
+      })
+      await refresh()
+      setMessage('Your previously paid case has been saved.')
+    } catch (fulfillError) {
+      setError(fulfillError.message)
+    } finally {
+      setWorking(false)
     }
   }
 
@@ -664,20 +681,19 @@ export default function PaymentsPage({
 
       {tab === 'platform' && <section className="platform-billing-section">
         <div className="platform-billing-stats">
-          <Stat label="Free case saves used" value={`${billingUsage?.free_cases_used || 0} / ${billingUsage?.free_case_limit || 5}`} detail="One-time lifetime allowance" icon="＋" />
-          <Stat label="Free case saves remaining" value={billingUsage?.admin_exempt ? 'Exempt' : billingUsage?.free_cases_remaining ?? 0} detail="Existing cases are grandfathered" icon="○" />
-          <Stat label="Plan case saves" value={billingUsage?.paid_cases_count || 0} detail="Cases saved on your paid plan" icon="§" />
-          <Stat label="Paid to LegalSmart" value={paise(billingUsage?.total_paid_to_legalsmart_paise)} detail="Subscription payments" icon="$" />
+          <Stat label="Cases used" value={billingUsage?.case_limit === null ? `${billingUsage?.total_cases_created || 0} · Unlimited` : `${billingUsage?.cases_used ?? 0} / ${billingUsage?.case_limit ?? 5}`} detail={billingUsage?.plan_name || 'Free plan'} icon="＋" />
+          <Stat label="Cases remaining" value={billingUsage?.admin_exempt || billingUsage?.case_limit === null ? 'Unlimited' : billingUsage?.cases_remaining ?? 0} detail="Across all profiles" icon="○" />
+          <Stat label="Paid to LegalSmart" value={paise(billingUsage?.total_paid_to_legalsmart_paise)} detail="Plan and legacy subscription payments" icon="$" />
         </div>
         <div className="content-card platform-billing-card">
           <div className="platform-billing-heading">
             <div>
-              <span className="eyebrow">YOUR SUBSCRIPTION</span>
-              <h3>LegalSmart Unlimited</h3>
-              <p>₹599 per month · unlimited case creation · automatically renews monthly</p>
+              <span className="eyebrow">LEGACY SUBSCRIPTION</span>
+              <h3>Existing Unlimited plan</h3>
+              <p>Existing ₹599/month subscribers keep access until expiry or cancellation. New subscriptions are no longer sold.</p>
             </div>
             <span className={`finance-status ${billingUsage?.subscription?.active ? 'finance-status-captured' : 'finance-status-draft'}`}>
-              {billingUsage?.subscription?.active ? 'Active' : statusLabel(billingUsage?.subscription?.status || 'not subscribed')}
+              {billingUsage?.subscription?.active ? 'Active' : 'Not subscribed'}
             </span>
           </div>
           {billingUsage?.subscription?.active ? (
@@ -695,19 +711,16 @@ export default function PaymentsPage({
               </article>
             </div>
           ) : (
-            <p className="finance-detail-empty">After your five free case saves, subscribe to unlock unlimited cases.</p>
-          )}
-          {!billingUsage?.subscription_payment_configured && billingUsage?.subscription_configuration_message && (
-            <p className="finance-form-note">{billingUsage.subscription_configuration_message}</p>
+            <p className="finance-detail-empty">Choose a Go or Pro quota from Plans &amp; Pricing for additional case creations.</p>
           )}
         </div>
         <div className="content-card platform-billing-card">
-          <div className="platform-billing-heading"><div><span className="eyebrow">PENDING CASE REQUESTS</span><h3>Continue case creation</h3><p>Payment is verified before an additional case is saved.</p></div></div>
-          {(billingUsage?.pending_case_requests || []).length ? <div className="platform-pending-list">{billingUsage.pending_case_requests.map((item) => <article key={item.id}><div><strong>{item.case_name}</strong><small>Request created {formatUserDate(item.created_at, region)}</small></div><span className={`finance-status finance-status-${item.status}`}>{statusLabel(item.status)}</span><button className="secondary-button" onClick={() => setModal({ type: 'case-payment', pendingCase: item })} type="button">{item.status === 'paid_entitlement' ? 'Finish saving' : 'Continue'}</button></article>)}</div> : <p className="finance-detail-empty">No pending case requests.</p>}
+          <div className="platform-billing-heading"><div><span className="eyebrow">PENDING CASE REQUESTS</span><h3>Case save status</h3><p>New cases use your plan quota. Previously captured payments remain available to complete.</p></div></div>
+          {(billingUsage?.pending_case_requests || []).length ? <div className="platform-pending-list">{billingUsage.pending_case_requests.map((item) => <article key={item.id}><div><strong>{item.case_name}</strong><small>Request created {formatUserDate(item.created_at, region)}</small></div><span className={`finance-status finance-status-${item.status}`}>{statusLabel(item.status)}</span>{item.status === 'paid_entitlement' ? <button className="secondary-button" disabled={working} onClick={() => finishPaidCase(item)} type="button">Finish saving</button> : <span />}</article>)}</div> : <p className="finance-detail-empty">No pending case requests.</p>}
         </div>
         <div className="content-card platform-billing-card">
-          <div className="platform-billing-heading"><div><span className="eyebrow">PLATFORM PAYMENT HISTORY</span><h3>Payments to LegalSmart</h3><p>Subscription charges and receipts are separate from professional payments shown in All activity.</p></div></div>
-          {billingHistory.length ? <div className="platform-payment-list">{billingHistory.map((payment) => <article key={payment.id}><div><strong>{payment.receipt_number || 'LegalSmart payment'}</strong><small>{payment.purpose === 'monthly_unlimited_subscription' ? 'Unlimited monthly subscription' : 'Additional case creation'} · {formatUserDate(payment.verified_at || payment.created_at, region)}</small></div><div><strong>{paise(payment.amount_paise)}</strong><small>Reference: {payment.razorpay_payment_id || 'Pending confirmation'}</small></div><span className={`finance-status finance-status-${payment.payment_status}`}>{statusLabel(payment.payment_status)}</span>{payment.payment_status === 'captured' ? <button className="finance-text-button" onClick={() => downloadPlatformReceipt(payment)} type="button">Receipt</button> : <span />}</article>)}</div> : <p className="finance-detail-empty">No platform fees have been paid.</p>}
+          <div className="platform-billing-heading"><div><span className="eyebrow">PLAN PAYMENT HISTORY</span><h3>Payments to LegalSmart</h3><p>Plan receipts are separate from professional payments shown in All activity.</p></div></div>
+          {billingHistory.length ? <div className="platform-payment-list">{billingHistory.map((payment) => <article key={payment.id}><div><strong>{payment.receipt_number || 'LegalSmart payment'}</strong><small>{payment.purpose === 'monthly_unlimited_subscription' ? 'Legacy Unlimited subscription' : payment.plan ? `${payment.plan.toUpperCase()} case quota` : 'Additional case creation'} · {formatUserDate(payment.verified_at || payment.created_at, region)}</small></div><div><strong>{paise(payment.amount_paise)}</strong><small>Reference: {payment.razorpay_payment_id || 'Pending confirmation'}</small></div><span className={`finance-status finance-status-${payment.payment_status}`}>{statusLabel(payment.payment_status)}</span>{payment.payment_status === 'captured' ? <button className="finance-text-button" onClick={() => downloadPlatformReceipt(payment)} type="button">Receipt</button> : <span />}</article>)}</div> : <p className="finance-detail-empty">No plan payments have been made.</p>}
         </div>
       </section>}
 
@@ -747,7 +760,6 @@ export default function PaymentsPage({
         <div className="finance-modal-actions"><button className="secondary-button" disabled={working} onClick={() => setModal(null)} type="button">Cancel</button><button className="primary-button compact-button" disabled={working} type="submit">{working ? 'Sending securely…' : payoutEnvironment === 'live' ? 'Send live payout' : 'Send test payout'}</button></div>
       </form></section></div>}
 
-      {modal?.type === 'case-payment' && <CasePaymentDialog onClose={() => setModal(null)} onComplete={async () => { setMessage('Payment verified and the case was saved.'); await refresh().catch((refreshError) => setError(refreshError.message)) }} pendingCase={modal.pendingCase} usage={billingUsage} />}
     </div>
   )
 }

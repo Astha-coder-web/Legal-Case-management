@@ -9,6 +9,14 @@
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 let csrfToken = ''
+function getProfileHeaders() {
+  try {
+    const profileId = window.localStorage.getItem('legalsmart-active-profile')
+    return profileId ? { 'X-Profile-ID': profileId } : {}
+  } catch {
+    return {}
+  }
+}
 const PUBLIC_AUTH_PATHS = new Set([
   '/api/auth/login',
   '/api/auth/signup',
@@ -129,6 +137,7 @@ export async function authRequest(path, options = {}) {
       signal: options.signal || (!isFormData && AbortSignal.timeout(15000)),
       headers: {
         ...(!isFormData && { 'Content-Type': 'application/json' }),
+        ...getProfileHeaders(),
         ...options.headers,
       },
     })
@@ -182,6 +191,7 @@ export async function authBlobRequest(path) {
     response = await fetch(`${API_BASE_URL}${path}`, {
       credentials: 'include',
       signal: AbortSignal.timeout(30000),
+      headers: getProfileHeaders(),
     })
   } catch (requestError) {
     if (requestError.name === 'TimeoutError' || requestError.name === 'AbortError') {
@@ -223,7 +233,8 @@ export async function fetchAllPages(basePath, pageSize = 50) {
   while (hasMore) {
     const params = new URLSearchParams({ limit: String(pageSize) })
     if (cursor) params.set('cursor', cursor)
-    const page = await authRequest(`${basePath}?${params}`)
+    const separator = basePath.includes('?') ? '&' : '?'
+    const page = await authRequest(`${basePath}${separator}${params}`)
     all.push(...(page.items ?? []))
     hasMore = page.has_more ?? false
     cursor = page.next_cursor ?? null

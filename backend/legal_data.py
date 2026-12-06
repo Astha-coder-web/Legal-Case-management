@@ -493,8 +493,10 @@ async def _section_snapshot_for_date(database: Any, section: dict[str, Any], as_
 def create_legal_data_router(
     get_database: Any,
     require_admin: Any,
+    require_feature: Any | None = None,
 ) -> APIRouter:
-    router = APIRouter(tags=["Indian legislation"])
+    dependencies = [Depends(require_feature("all_laws"))] if require_feature else []
+    router = APIRouter(tags=["Indian legislation"], dependencies=dependencies)
     database_dependency = Depends(get_database)
     admin_dependency = Depends(require_admin)
 
@@ -520,7 +522,7 @@ def create_legal_data_router(
             raise HTTPException(status_code=422, detail="year_from must not be after year_to")
         if category and category not in LEGAL_CATEGORIES:
             raise HTTPException(status_code=422, detail="Unknown legal category")
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         records, total = await _query_public_laws(
             database,
             q=q,
@@ -549,7 +551,7 @@ def create_legal_data_router(
         offset: int = Query(default=0, ge=0, le=100_000),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         if year_from and year_to and year_from > year_to:
             raise HTTPException(status_code=422, detail="year_from must not be after year_to")
         if category and category not in LEGAL_CATEGORIES:
@@ -577,7 +579,7 @@ def create_legal_data_router(
         offset: int = Query(default=0, ge=0, le=100_000),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         records, total = await _query_public_laws(database, q=q, jurisdiction="central", state=None, category=category, year_from=None, year_to=None, act_status=None, limit=limit, offset=offset)
         return {"items": [_public_law(item) for item in records], **_page_meta(total, limit, offset)}
 
@@ -591,7 +593,7 @@ def create_legal_data_router(
         offset: int = Query(default=0, ge=0, le=100_000),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         records, total = await _query_public_laws(database, q=q, jurisdiction="state", state=state, category=category, year_from=None, year_to=None, act_status=None, limit=limit, offset=offset)
         return {"items": [_public_law(item) for item in records], **_page_meta(total, limit, offset)}
 
@@ -601,7 +603,7 @@ def create_legal_data_router(
         response: Response,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers["Cache-Control"] = "private, no-store"
         law = await database.laws.find_one({"act_id": act_id})
         if not law:
             raise HTTPException(status_code=404, detail="Act not found in the imported legislation library")
@@ -618,7 +620,7 @@ def create_legal_data_router(
         offset: int = Query(default=0, ge=0, le=100_000),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers["Cache-Control"] = "private, no-store"
         if not await database.laws.find_one({"act_id": act_id}, {"_id": 1}):
             raise HTTPException(status_code=404, detail="Act not found in the imported legislation library")
         clauses: list[dict[str, Any]] = [{"act_id": act_id}]
@@ -644,7 +646,7 @@ def create_legal_data_router(
         as_of: date | None = Query(default=None),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers["Cache-Control"] = "private, no-store"
         records = await database.law_sections.find({"act_id": act_id, "section_number": section_number}).sort("chapter", ASCENDING).limit(20).to_list(length=20)
         snapshot_date = as_of or _legal_today()
         if not records:
@@ -685,7 +687,7 @@ def create_legal_data_router(
         response: Response,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=300"
+        response.headers["Cache-Control"] = "private, no-store"
         if not await database.laws.find_one({"act_id": act_id}, {"_id": 1}):
             raise HTTPException(status_code=404, detail="Act not found in the imported legislation library")
         chapters = await database.law_sections.distinct("chapter", {"act_id": act_id})
@@ -700,7 +702,7 @@ def create_legal_data_router(
         offset: int = Query(default=0, ge=0, le=100_000),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         if not await database.laws.find_one({"act_id": act_id}, {"_id": 1}):
             raise HTTPException(status_code=404, detail="Act not found in the imported legislation library")
         published_candidates = await database.legal_update_candidates.find({"act_id": act_id, "publication_status": "published"}).to_list(length=100_000)
@@ -715,7 +717,7 @@ def create_legal_data_router(
         limit: int = Query(default=20, ge=1, le=100),
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         published_candidates = await database.legal_update_candidates.find({"publication_status": "published"}).to_list(length=100_000)
         versions = await database.law_versions.find({"candidate_id": {"$in": [item["_id"] for item in published_candidates]}, "verification_status": "verified", "publication_status": "published"}).sort("published_at", DESCENDING).limit(limit).to_list(length=limit)
         return {"items": [_public_version(item) for item in versions], "total": len(versions)}
@@ -725,7 +727,7 @@ def create_legal_data_router(
         response: Response,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        response.headers["Cache-Control"] = "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         states = await database.legal_source_state.find({}).to_list(length=100)
         meta = await database.legal_data_meta.find_one({"key": "dataset"}) or {}
         last_runs = []

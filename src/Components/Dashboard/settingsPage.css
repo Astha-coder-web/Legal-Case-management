@@ -145,6 +145,30 @@
 .settings-skeleton span { height: 56px; border: 1px solid var(--settings-border); background: linear-gradient(90deg, #f5f2ed, #fbfaf7, #f5f2ed); background-size: 200% 100%; animation: settings-pulse 1.4s ease infinite; }
 @keyframes settings-pulse { to { background-position-x: -200%; } }
 
+.plan-settings-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--settings-border); }
+.plan-settings-overview > div { display: grid; gap: 5px; padding: 12px 14px; background: var(--settings-surface); }
+.plan-settings-features,
+.plan-settings-history,
+.plan-settings-available { padding: 14px 16px; }
+.plan-settings-features > div { display: flex; justify-content: space-between; gap: 12px; }
+.plan-settings-features > div > strong { font-size: 11px; }
+.plan-settings-features ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 16px; margin: 12px 0; padding-left: 17px; color: var(--settings-muted); font-size: 10px; line-height: 1.5; }
+.plan-settings-history-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; }
+.plan-settings-history-heading > div { display: grid; gap: 4px; }
+.plan-settings-history-heading > div > strong { font-size: 11px; }
+.plan-settings-history-heading > span { color: var(--settings-muted); font-size: 9px; }
+.plan-history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--settings-border); }
+.plan-history-row > div { display: grid; gap: 4px; }
+.plan-history-row > div strong { font-size: 10px; font-weight: 600; text-transform: capitalize; }
+.plan-history-row > div small { color: var(--settings-muted); font-size: 9px; }
+.plan-history-row > span:nth-child(2) { font-size: 10px; }
+.plan-history-empty { margin: 8px 0 0; color: var(--settings-muted); font-size: 10px; }
+.plan-settings-available .settings-section-heading { margin-top: 0; }
+.plan-settings-available .settings-section-heading h3 { font-size: 18px; }
+.plan-settings-available .plan-card { padding: 12px; }
+.plan-settings-available .plan-card-price { font-size: 1.45rem; }
+.plan-settings-available .plan-feature-list li { font-size: 9px; }
+
 @media (max-width: 800px) {
   .settings-layout { grid-template-columns: 1fr; }
   .settings-nav { display: flex; overflow-x: auto; gap: 4px; padding: 6px; }
@@ -163,6 +187,10 @@
   .settings-logout-section { align-items: flex-start; flex-direction: column; }
   .settings-support-card { flex-direction: column; }
   .settings-notification-row { align-items: flex-start; padding: 12px 0; }
+  .plan-settings-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .plan-settings-features ul { grid-template-columns: 1fr; }
+  .plan-history-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .plan-history-row > span:last-child { grid-column: 2; justify-self: end; }
 }
 
 :root[data-theme='dark'] .settings-page {
@@ -193,3 +221,6 @@
 :root[data-theme='dark'] .settings-help-list summary { color: #edf0ed; }
 :root[data-theme='dark'] .settings-logout-button { background: #3d302d; color: #f0c3b5; }
 :root[data-theme='dark'] .settings-skeleton span { background: linear-gradient(90deg, #2a3438, #374246, #2a3438); background-size: 200% 100%; }
+:root[data-theme='dark'] .plan-settings-overview,
+:root[data-theme='dark'] .plan-history-row { border-color: #3c474b; }
+:root[data-theme='dark'] .plan-settings-overview > div { background: var(--settings-surface); }

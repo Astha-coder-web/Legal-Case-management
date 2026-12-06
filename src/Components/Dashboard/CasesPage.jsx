@@ -8,11 +8,15 @@ function formatDateTime(value, region) {
   })
 }
 
-export default function CasesPage({ cases, onCreate, onEdit, onDelete, region }) {
+export default function CasesPage({ cases, clients = [], profiles = [], onCreate, onEdit, onDelete, region }) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
+  const [profileFilter, setProfileFilter] = useState('all')
   const searchTerm = query.trim().toLocaleLowerCase()
   const filteredCases = cases.filter((item) => {
+    const matchesProfile = profileFilter === 'all'
+      || item.profile_id === profileFilter
+      || item.profile_name === profileFilter
     const matchesStatus = statusFilter === 'all'
       || (item.status || 'active').toLocaleLowerCase() === statusFilter
     const matchesSearch = [
@@ -23,10 +27,17 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete, region })
       item.court_name,
       item.status,
       item.notes,
+      item.profile_name,
     ].some((value) => value?.toLocaleLowerCase().includes(searchTerm))
 
-    return matchesStatus && matchesSearch
+    return matchesProfile && matchesStatus && matchesSearch
   })
+  const visibleProfiles = profileFilter === 'all'
+    ? profiles
+    : profiles.filter((profile) => profile.id === profileFilter || profile.name === profileFilter)
+  const visibleClients = profileFilter === 'all'
+    ? clients
+    : clients.filter((client) => client.profile_id === profileFilter)
 
   return (
     <div className="workspace-page">
@@ -34,7 +45,7 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete, region })
         <div>
           <span className="eyebrow">YOUR MATTERS</span>
           <h2>All cases<span>.</span></h2>
-          <p>Showing {filteredCases.length} of {cases.length} {cases.length === 1 ? 'matter' : 'matters'} in your workspace.</p>
+          <p>Showing {filteredCases.length} of {cases.length} matters across {profiles.length} profiles.</p>
         </div>
         <div className="case-page-actions">
           <label className="case-status-filter">
@@ -54,6 +65,35 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete, region })
             <span>New case</span><span aria-hidden="true">+</span>
           </button>
         </div>
+      </div>
+      <div className="profile-category-tabs" aria-label="Filter by profile">
+        <button
+          className={profileFilter === 'all' ? 'is-active' : ''}
+          onClick={() => setProfileFilter('all')}
+          type="button"
+        >
+          All Profiles
+        </button>
+        {profiles.map((profile) => (
+          <button
+            className={profileFilter === profile.id ? 'is-active' : ''}
+            key={profile.id}
+            onClick={() => setProfileFilter(profile.id)}
+            type="button"
+          >
+            {profile.name}
+          </button>
+        ))}
+      </div>
+      <div className="profile-overview-strip">
+        <div><strong>{filteredCases.length}</strong><span>Visible cases</span></div>
+        <div><strong>{visibleClients.length}</strong><span>Visible clients</span></div>
+        {visibleProfiles.slice(0, 4).map((profile) => (
+          <div key={profile.id}>
+            <strong>{profile.total_cases ?? 0}</strong>
+            <span>{profile.name}</span>
+          </div>
+        ))}
       </div>
       {cases.length > 0 && (
         <label className="directory-search">
@@ -79,6 +119,7 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete, region })
               <h3>{item.case_name}</h3>
               <p className="case-client"><span aria-hidden="true">♧</span> {item.client_name}</p>
               <div className="case-meta">
+                {item.profile_name && <span>{item.profile_name}</span>}
                 <span>{item.case_type || 'Other'}</span>
                 <span>{item.status || 'Active'}</span>
                 {item.court_name && <span>{item.court_name}</span>}
@@ -130,6 +171,36 @@ export default function CasesPage({ cases, onCreate, onEdit, onDelete, region })
             <span>Create your first case</span><span aria-hidden="true">↗</span>
           </button>
         </div>
+      )}
+      {visibleProfiles.length > 0 && (
+        <section className="profile-client-section" aria-label="Profile clients">
+          <div className="profile-client-heading">
+            <span className="eyebrow">CLIENTS BY PROFILE</span>
+            <span>{visibleClients.length} total</span>
+          </div>
+          {visibleProfiles.map((profile) => (
+            <div className="profile-client-group" key={profile.id}>
+              <div>
+                <strong>{profile.name}</strong>
+                <span>{profile.total_clients ?? profile.clients?.length ?? 0} clients</span>
+              </div>
+              <div className="profile-client-list">
+                {(profile.clients || []).length ? profile.clients.map((client) => (
+                  <span className="profile-client-row" key={client.id}>
+                    <span>{client.name}</span>
+                    <b className={`permission-badge ${client.permission === 'read_write' ? 'permission-write' : ''}`}>
+                      {client.permission === 'read_write'
+                        ? 'Read + Write'
+                        : client.permission === 'read_only'
+                          ? 'Read Only'
+                          : 'Not Invited'}
+                    </b>
+                  </span>
+                )) : <span className="profile-client-empty">No clients</span>}
+              </div>
+            </div>
+          ))}
+        </section>
       )}
     </div>
   )

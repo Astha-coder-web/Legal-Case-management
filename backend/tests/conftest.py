@@ -291,6 +291,8 @@ class FakeDatabase:
         self.security_audit = FakeCollection()
         self.device_tokens = FakeCollection(unique_field="fcm_token")
         self.notifications = FakeCollection()
+        self.profiles = FakeCollection()
+        self.profile_invitations = FakeCollection(unique_field="token")
         # Alias used by legacy test_auth.py which references db.reminders_database
         self.reminders_database = None  # set by fixture after rdb is created
 

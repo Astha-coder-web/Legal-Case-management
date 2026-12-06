@@ -57,7 +57,11 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from backend import config
 from backend.case_billing import create_case_billing_router, ensure_case_billing_indexes
+from backend.dictionary import create_dictionary_router, ensure_dictionary_indexes
+from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_indexes
+from backend.legal_data import create_legal_data_router, ensure_legal_data_indexes
 from backend.payments import create_payments_router
+from backend.subscription_access import require_feature_access
 from backend.services.audit import log_event
 from backend.push_notifications import (
     create_push_router,
@@ -66,6 +70,11 @@ from backend.push_notifications import (
     process_due_push_notifications,
 )
 from backend.settings import create_settings_router, ensure_settings_indexes
+from backend.profiles import (
+    create_profiles_router,
+    ensure_default_profile,
+    get_active_profile,
+)
 from backend.datetime_utils import (
     hearing_display_fields,
     now_utc,
@@ -528,6 +537,21 @@ async def require_admin(
     return user
 
 
+def require_plan_feature(feature: str):
+    async def check_feature_access(
+        user: Annotated[dict[str, Any], Depends(current_user)],
+        database: Annotated[Any, Depends(get_database)],
+    ) -> None:
+        await require_feature_access(
+            database,
+            user,
+            feature,
+            is_admin_user(user),
+        )
+
+    return check_feature_access
+
+
 async def fire_due_reminders(reminders_database: Any) -> None:
     now = datetime.now(timezone.utc)
     await reminders_database.reminders.update_many(
@@ -620,9 +644,11 @@ async def create_case_record(
         return existing
 
     now = now_utc()
+    profile = await get_active_profile(database, user)
     case = {
         "_id": case_id,
         "user_id": user["_id"],
+        "profile_id": profile["_id"],
         "creation_idempotency_hash": idempotency_hash,
         "case_name": body.case_name,
         "client_name": body.client_name,
@@ -654,6 +680,7 @@ async def create_case_record(
                 "user_name": user["name"],
                 "user_email": user["email"],
                 "case_id": result.inserted_id,
+                "profile_id": profile["_id"],
                 "case_name": body.case_name,
                 "client_name": body.client_name,
                 "case_number": body.case_number,
@@ -700,6 +727,9 @@ async def lifespan(app: FastAPI):
         database = client[MONGODB_DATABASE]
         reminders_database = client[MONGODB_REMINDERS_DATABASE]
         await ensure_case_billing_indexes(database)
+        await ensure_dictionary_indexes(database)
+        await ensure_knowledge_indexes(database)
+        await ensure_legal_data_indexes(database)
         await database.users.create_index(
             [("email", ASCENDING)],
             unique=True,
@@ -726,6 +756,31 @@ async def lifespan(app: FastAPI):
             [("user_id", ASCENDING), ("name", ASCENDING)],
             name="user_clients",
         )
+        await database.profiles.create_index(
+            [("owner_id", ASCENDING), ("deleted_at", ASCENDING)],
+            name="owner_profiles",
+        )
+        await database.profile_invitations.create_index(
+            [("profile_id", ASCENDING), ("owner_id", ASCENDING)],
+            name="profile_memberships",
+        )
+        await database.profile_invitations.create_index(
+            [("token", ASCENDING)],
+            unique=True,
+            sparse=True,
+            name="unique_profile_invitation_token",
+        )
+        await database.cases.create_index(
+            [("profile_id", ASCENDING), ("status", ASCENDING)],
+            name="profile_cases",
+        )
+        await database.clients.create_index(
+            [("profile_id", ASCENDING), ("deleted_at", ASCENDING)],
+            name="profile_clients",
+        )
+        users = await database.users.find({}).to_list(length=None)
+        for existing_user in users:
+            await ensure_default_profile(database, existing_user)
         await database.payments.create_index(
             [("user_id", ASCENDING), ("created_at", ASCENDING)],
             name="user_payments_created",
@@ -779,7 +834,12 @@ app.add_middleware(
     allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Idempotency-Key", "X-CSRF-Token"],
+    allow_headers=[
+        "Content-Type",
+        "Idempotency-Key",
+        "X-CSRF-Token",
+        "X-Profile-ID",
+    ],
 )
 
 app.include_router(create_case_billing_router(
@@ -808,6 +868,36 @@ app.include_router(
         current_user,
         require_admin,
         is_admin_user,
+        require_plan_feature,
+    )
+)
+app.include_router(
+    create_dictionary_router(
+        get_database,
+        current_user,
+        require_admin,
+        require_plan_feature,
+    )
+)
+app.include_router(
+    create_knowledge_router(
+        get_database,
+        current_user,
+        require_plan_feature,
+    )
+)
+app.include_router(
+    create_legal_data_router(
+        get_database,
+        require_admin,
+        require_plan_feature,
+    )
+)
+app.include_router(
+    create_profiles_router(
+        get_database,
+        current_user,
+        _csrf_check,
     )
 )
 
@@ -1173,16 +1263,35 @@ async def list_cases(
     db: Annotated[Any, Depends(_get_db)],
     cursor: str | None = None,
     limit: int = 50,
+    all_profiles: bool = False,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
     """List cases with cursor-based pagination, sorted by hearing_at ASC."""
     limit = min(max(1, limit), 200)
+    profile = await get_active_profile(db, user)
     query: dict[str, Any] = {"user_id": user["_id"]}
+    if profile_id:
+        selected_profile = await db.profiles.find_one({
+            "_id": _parse_object_id(profile_id, "Profile"),
+            "owner_id": user["_id"],
+            "deleted_at": None,
+        })
+        if not selected_profile:
+            raise HTTPException(404, "Profile not found")
+        query["profile_id"] = selected_profile["_id"]
+    elif not all_profiles:
+        query["profile_id"] = profile["_id"]
 
     if cursor:
         try:
             cursor_id = ObjectId(cursor)
             # Decode the encoded cursor to get the hearing_at value
-            cursor_case = await db.cases.find_one({"_id": cursor_id, "user_id": user["_id"]})
+            cursor_query = {"_id": cursor_id, "user_id": user["_id"]}
+            if profile_id:
+                cursor_query["profile_id"] = selected_profile["_id"]
+            elif not all_profiles:
+                cursor_query["profile_id"] = profile["_id"]
+            cursor_case = await db.cases.find_one(cursor_query)
             if cursor_case:
                 query["$or"] = [
                     {"hearing_at": {"$gt": cursor_case["hearing_at"]}},
@@ -1206,6 +1315,12 @@ async def list_cases(
     result_items = []
     for case in items:
         s = _serialize(case)
+        case_profile_id = case.get("profile_id")
+        if case_profile_id:
+            case_profile = await db.profiles.find_one({"_id": case_profile_id})
+            if case_profile:
+                s["profile_name"] = case_profile.get("name", "")
+                s["profile_category"] = case_profile.get("category", "")
         s["attachments"] = await list_case_attachments(
             request.app.state.attachments_bucket,
             user["_id"],
@@ -1231,7 +1346,12 @@ async def update_case(
 ) -> dict[str, Any]:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    case = await db.cases.find_one({"_id": oid, "user_id": user["_id"]})
+    profile = await get_active_profile(db, user)
+    case = await db.cases.find_one({
+        "_id": oid,
+        "user_id": user["_id"],
+        "profile_id": profile["_id"],
+    })
     if not case:
         raise HTTPException(404, "Case not found")
 
@@ -1254,6 +1374,7 @@ async def update_case(
     should_remind = body.hearing_at > now and body.status != "closed"
     reminder_fields = {
         **fields,
+        "profile_id": profile["_id"],
         "case_status": body.status,
         "user_name": user["name"],
         "user_email": user["email"],
@@ -1300,7 +1421,12 @@ async def delete_case(
 ) -> None:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    case = await db.cases.find_one({"_id": oid, "user_id": user["_id"]})
+    profile = await get_active_profile(db, user)
+    case = await db.cases.find_one({
+        "_id": oid,
+        "user_id": user["_id"],
+        "profile_id": profile["_id"],
+    })
     if not case:
         raise HTTPException(404, "Case not found")
 
@@ -1348,7 +1474,12 @@ async def upload_case_attachments(
 ) -> list[dict[str, Any]]:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    if not await db.cases.find_one({"_id": oid, "user_id": user["_id"]}):
+    profile = await get_active_profile(db, user)
+    if not await db.cases.find_one({
+        "_id": oid,
+        "user_id": user["_id"],
+        "profile_id": profile["_id"],
+    }):
         raise HTTPException(404, "Case not found")
     if not files:
         raise HTTPException(400, "Select at least one file")
@@ -1553,9 +1684,23 @@ async def list_clients(
     db: Annotated[Any, Depends(_get_db)],
     cursor: str | None = None,
     limit: int = 50,
+    all_profiles: bool = False,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
     limit = min(max(1, limit), 200)
+    profile = await get_active_profile(db, user)
     query: dict[str, Any] = {"user_id": user["_id"], "deleted_at": None}
+    if profile_id:
+        selected_profile = await db.profiles.find_one({
+            "_id": _parse_object_id(profile_id, "Profile"),
+            "owner_id": user["_id"],
+            "deleted_at": None,
+        })
+        if not selected_profile:
+            raise HTTPException(404, "Profile not found")
+        query["profile_id"] = selected_profile["_id"]
+    elif not all_profiles:
+        query["profile_id"] = profile["_id"]
 
     if cursor:
         try:
@@ -1571,8 +1716,18 @@ async def list_clients(
     )
     has_more = len(clients) > limit
     items = clients[:limit]
+    serialized_clients = []
+    for client in items:
+        item = _serialize(client)
+        client_profile_id = client.get("profile_id")
+        if client_profile_id:
+            client_profile = await db.profiles.find_one({"_id": client_profile_id})
+            if client_profile:
+                item["profile_name"] = client_profile.get("name", "")
+                item["profile_category"] = client_profile.get("category", "")
+        serialized_clients.append(item)
     return {
-        "items": [_serialize(c) for c in items],
+        "items": serialized_clients,
         "has_more": has_more,
         "next_cursor": str(items[-1]["_id"]) if has_more else None,
     }
@@ -1586,8 +1741,10 @@ async def create_client(
     db: Annotated[Any, Depends(_get_db)],
 ) -> dict[str, Any]:
     _csrf_check(request)
+    profile = await get_active_profile(db, user)
     doc = {
         "user_id": user["_id"],
+        "profile_id": profile["_id"],
         "name": body.name,
         "email": body.email.strip(),
         "phone": body.phone.strip(),
@@ -1607,8 +1764,14 @@ async def get_client(
     db: Annotated[Any, Depends(_get_db)],
 ) -> dict[str, Any]:
     oid = _parse_object_id(client_id, "Client")
+    profile = await get_active_profile(db, user)
     doc = await db.clients.find_one(
-        {"_id": oid, "user_id": user["_id"], "deleted_at": None}
+        {
+            "_id": oid,
+            "user_id": user["_id"],
+            "profile_id": profile["_id"],
+            "deleted_at": None,
+        }
     )
     if not doc:
         raise HTTPException(404, "Client not found")
@@ -1625,8 +1788,14 @@ async def update_client(
 ) -> dict[str, Any]:
     _csrf_check(request)
     oid = _parse_object_id(client_id, "Client")
+    profile = await get_active_profile(db, user)
     doc = await db.clients.find_one(
-        {"_id": oid, "user_id": user["_id"], "deleted_at": None}
+        {
+            "_id": oid,
+            "user_id": user["_id"],
+            "profile_id": profile["_id"],
+            "deleted_at": None,
+        }
     )
     if not doc:
         raise HTTPException(404, "Client not found")
@@ -1656,8 +1825,14 @@ async def delete_client(
     """
     _csrf_check(request)
     oid = _parse_object_id(client_id, "Client")
+    profile = await get_active_profile(db, user)
     doc = await db.clients.find_one(
-        {"_id": oid, "user_id": user["_id"], "deleted_at": None}
+        {
+            "_id": oid,
+            "user_id": user["_id"],
+            "profile_id": profile["_id"],
+            "deleted_at": None,
+        }
     )
     if not doc:
         raise HTTPException(404, "Client not found")
@@ -1688,7 +1863,7 @@ async def delete_client(
 # Payments — full CRUD
 # ---------------------------------------------------------------------------
 
-@app.get("/api/payments")
+@app.get("/api/payments", dependencies=[Depends(require_plan_feature("payment_management"))])
 async def list_payments(
     user: Annotated[dict[str, Any], Depends(current_user)],
     db: Annotated[Any, Depends(_get_db)],
@@ -1719,7 +1894,7 @@ async def list_payments(
     }
 
 
-@app.post("/api/payments", status_code=status.HTTP_201_CREATED)
+@app.post("/api/payments", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_plan_feature("payment_management"))])
 async def create_payment(
     request: Request,
     body: PaymentCreate,
@@ -1742,7 +1917,7 @@ async def create_payment(
     return _serialize(doc)
 
 
-@app.get("/api/payments/{payment_id}")
+@app.get("/api/payments/{payment_id}", dependencies=[Depends(require_plan_feature("payment_management"))])
 async def get_payment(
     payment_id: str,
     user: Annotated[dict[str, Any], Depends(current_user)],
@@ -1755,7 +1930,7 @@ async def get_payment(
     return _serialize(doc)
 
 
-@app.put("/api/payments/{payment_id}")
+@app.put("/api/payments/{payment_id}", dependencies=[Depends(require_plan_feature("payment_management"))])
 async def update_payment(
     payment_id: str,
     request: Request,
@@ -1794,7 +1969,7 @@ async def update_payment(
     return _serialize(doc)
 
 
-@app.delete("/api/payments/{payment_id}", status_code=status.HTTP_204_NO_CONTENT)
+@app.delete("/api/payments/{payment_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_plan_feature("payment_management"))])
 async def delete_payment(
     payment_id: str,
     request: Request,
@@ -1830,9 +2005,15 @@ async def list_pending_reminders(
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     limit = min(max(1, limit), 100)
+    database = get_database()
+    profile = await get_active_profile(database, user)
     reminders = (
         await reminders_db.reminders.find(
-            {"user_id": user["_id"], "status": "fired"}
+            {
+                "user_id": user["_id"],
+                "profile_id": profile["_id"],
+                "status": "fired",
+            }
         )
         .sort("hearing_at", ASCENDING)
         .to_list(length=limit)

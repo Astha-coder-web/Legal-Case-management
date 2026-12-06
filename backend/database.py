@@ -111,6 +111,20 @@ async def _create_indexes() -> None:
         [("user_id", ASCENDING), ("created_at", ASCENDING)],
         name="user_clients_created",
     )
+    await db.profiles.create_index(
+        [("owner_id", ASCENDING), ("deleted_at", ASCENDING)],
+        name="owner_profiles",
+    )
+    await db.profile_invitations.create_index(
+        [("profile_id", ASCENDING), ("owner_id", ASCENDING)],
+        name="profile_memberships",
+    )
+    await db.profile_invitations.create_index(
+        [("token", ASCENDING)],
+        unique=True,
+        sparse=True,
+        name="unique_profile_invitation_token",
+    )
 
     # payments
     await db.payments.create_index(
