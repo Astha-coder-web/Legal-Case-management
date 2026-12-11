@@ -1,7 +1,7 @@
 .settings-page {
   --settings-surface: #fffdfa;
   --settings-ink: #263137;
-  --settings-muted: #777d7b;
+  --settings-muted: #536168;
   --settings-border: #e9e5de;
   color: var(--settings-ink);
 }
@@ -187,6 +187,13 @@
   .settings-logout-section { align-items: flex-start; flex-direction: column; }
   .settings-support-card { flex-direction: column; }
   .settings-notification-row { align-items: flex-start; padding: 12px 0; }
+  .push-settings-heading,
+  .push-settings-status,
+  .push-device-row,
+  .push-notification-row { align-items: flex-start; }
+  .push-settings-heading,
+  .push-device-row,
+  .push-notification-row { flex-direction: column; }
   .plan-settings-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .plan-settings-features ul { grid-template-columns: 1fr; }
   .plan-history-row { grid-template-columns: minmax(0, 1fr) auto; }
@@ -195,8 +202,8 @@
 
 :root[data-theme='dark'] .settings-page {
   --settings-surface: #263137;
-  --settings-ink: #edf0ed;
-  --settings-muted: #b6bfbc;
+  --settings-ink: #f7fafc;
+  --settings-muted: #d1d8d5;
   --settings-border: #3c474b;
 }
 :root[data-theme='dark'] .settings-nav button { color: #c3cbc8; }
@@ -209,13 +216,6 @@
 :root[data-theme='dark'] .push-notification-row,
 :root[data-theme='dark'] .settings-save-row,
 :root[data-theme='dark'] .settings-help-list details,
-:root[data-theme='dark'] .settings-links-card > div { border-color: #3c474b;   .push-settings-heading,
-  .push-settings-status,
-  .push-device-row,
-  .push-notification-row { align-items: flex-start; }
-  .push-settings-heading,
-  .push-device-row,
-  .push-notification-row { flex-direction: column; }
 :root[data-theme='dark'] .settings-links-card > div { border-color: #3c474b; }
 :root[data-theme='dark'] .settings-links-card strong,
 :root[data-theme='dark'] .settings-help-list summary { color: #edf0ed; }
@@ -224,3 +224,14 @@
 :root[data-theme='dark'] .plan-settings-overview,
 :root[data-theme='dark'] .plan-history-row { border-color: #3c474b; }
 :root[data-theme='dark'] .plan-settings-overview > div { background: var(--settings-surface); }
+:root[data-theme='dark'] .plan-settings-overview > div:first-child {
+  background: #f3c915;
+  color: #000;
+}
+:root[data-theme='dark'] .plan-settings-overview > div:first-child > * { color: #000; }
+:root[data-theme='dark'] .plan-settings-available .settings-section-heading .eyebrow {
+  display: inline-block;
+  padding: 3px 5px;
+  background: #f3c915;
+  color: #000;
+}

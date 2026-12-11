@@ -27,12 +27,12 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
   background: #090909;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] body {
   background: #090909;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] ::selection {
@@ -47,12 +47,12 @@
 }
 
 :root[data-theme='dark'] .auth-page {
-  --ink: #f5f0d7;
-  --muted: #bbb69d;
+  --ink: #f8fbff;
+  --muted: #d1d8d5;
   --gold: #f3c915;
   --line: #39331d;
   background: #090909;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .auth-visual {
@@ -89,7 +89,7 @@
 :root[data-theme='dark'] .visual-caption,
 :root[data-theme='dark'] .visual-bottom,
 :root[data-theme='dark'] .auth-footer {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .visual-rule span:first-child {
@@ -109,7 +109,7 @@
 :root[data-theme='dark'] .auth-panel-top,
 :root[data-theme='dark'] .form-switch,
 :root[data-theme='dark'] .demo-note {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .panel-dot {
@@ -119,17 +119,17 @@
 
 :root[data-theme='dark'] .form-title,
 :root[data-theme='dark'] .field-label {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .auth-input {
   border-color: #403a24;
   background: #171717;
-  color: #fff9dc;
+  color: #fff;
 }
 
 :root[data-theme='dark'] .auth-input::placeholder {
-  color: #918b74;
+  color: #b8c0bb;
 }
 
 :root[data-theme='dark'] .auth-input:focus {
@@ -139,7 +139,7 @@
 }
 
 :root[data-theme='dark'] .check-row {
-  color: #c5bea0;
+  color: #d4d9d2;
 }
 
 :root[data-theme='dark'] .check-row input {
@@ -158,18 +158,22 @@
 :root[data-theme='dark'] .primary-button {
   border-color: #f3c915;
   background: #f3c915;
-  color: #111;
+  color: #000;
+}
+
+:root[data-theme='dark'] .primary-button > * {
+  color: #000;
 }
 
 :root[data-theme='dark'] .primary-button:hover {
   border-color: #ffdc38;
   background: #ffdc38;
-  color: #111;
+  color: #000;
   box-shadow: 0 8px 20px rgba(243, 201, 21, 0.15);
 }
 
 :root[data-theme='dark'] .primary-button > span:last-child {
-  color: #111;
+  color: #000;
 }
 
 :root[data-theme='dark'] .form-notice,
@@ -193,25 +197,25 @@
 
 :root[data-theme='dark'] .dashboard-card h2,
 :root[data-theme='dark'] .dashboard-content h1 {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .dashboard-card p,
 :root[data-theme='dark'] .dashboard-intro,
 :root[data-theme='dark'] .dashboard-footer {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .workspace-shell {
-  --workspace-ink: #f5f0d7;
-  --workspace-muted: #c3bd9e;
-  --workspace-gold: #f3c915;
+  --workspace-ink: #f8fbff;
+  --workspace-muted: #d4d9d2;
+  --workspace-gold: #ffdb57;
   --workspace-line: #39331d;
   --workspace-paper: #090909;
   background:
     radial-gradient(ellipse at 88% 0%, rgba(243, 201, 21, 0.07), transparent 36%),
     #090909;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .workspace-brand,
@@ -224,7 +228,7 @@
 :root[data-theme='dark'] .case-card h3,
 :root[data-theme='dark'] .client-details h3,
 :root[data-theme='dark'] .dictionary-entry dt {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .header-page-label,
@@ -241,11 +245,11 @@
 :root[data-theme='dark'] .workspace-footnote,
 :root[data-theme='dark'] .privacy-note,
 :root[data-theme='dark'] .workspace-footer {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .sidebar-link {
-  color: #c3bd9e;
+  color: #d4d9d2;
 }
 
 :root[data-theme='dark'] .sidebar-link:hover {
@@ -257,7 +261,11 @@
 :root[data-theme='dark'] .sidebar-link.is-active {
   border-color: #f3c915;
   background: #f3c915;
-  color: #111;
+  color: #000;
+}
+
+:root[data-theme='dark'] .sidebar-link.is-active > * {
+  color: #000;
 }
 
 :root[data-theme='dark'] .sidebar-icon,
@@ -272,7 +280,7 @@
 }
 
 :root[data-theme='dark'] .sidebar-help p {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .notification-button,
@@ -318,7 +326,7 @@
 :root[data-theme='dark'] .calendar-day.is-outside {
   border-color: #39331d;
   background: #1b1b1b;
-  color: #c3bd9e;
+  color: #d4d9d2;
 }
 
 :root[data-theme='dark'] .calendar-grid {
@@ -336,7 +344,7 @@
 
 :root[data-theme='dark'] .calendar-date-button,
 :root[data-theme='dark'] .calendar-day.is-outside .calendar-date-button {
-  color: #d5cea9;
+  color: #e2e5df;
 }
 
 :root[data-theme='dark'] .calendar-day.is-today .calendar-date-button {
@@ -386,7 +394,7 @@
 :root[data-theme='dark'] .ledger-row time,
 :root[data-theme='dark'] .dictionary-entry dd,
 :root[data-theme='dark'] .empty-state p {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .calendar-date-button {
@@ -404,12 +412,12 @@
 
 :root[data-theme='dark'] .date-tile strong,
 :root[data-theme='dark'] .upcoming-details strong {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .upcoming-details span,
 :root[data-theme='dark'] .upcoming-row time {
-  color: #b9b398;
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .upcoming-row,
@@ -420,7 +428,7 @@
 }
 
 :root[data-theme='dark'] .workspace-field {
-  color: #d7d0ad;
+  color: #e1e6e0;
 }
 
 :root[data-theme='dark'] .workspace-field input,
@@ -431,18 +439,18 @@
 :root[data-theme='dark'] .dictionary-search {
   border-color: #403a24;
   background: #171717;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .workspace-field input::placeholder,
 :root[data-theme='dark'] .workspace-field textarea::placeholder,
 :root[data-theme='dark'] .directory-search input::placeholder {
-  color: #918b74;
+  color: #b8c0bb;
 }
 
 :root[data-theme='dark'] .workspace-field > span small,
 :root[data-theme='dark'] .workspace-field small {
-  color: #aaa387;
+  color: #c5cdc8;
 }
 
 :root[data-theme='dark'] .workspace-field input:focus,
@@ -463,7 +471,7 @@
 
 :root[data-theme='dark'] .directory-search input,
 :root[data-theme='dark'] .dictionary-search input {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .case-tag {
@@ -519,7 +527,7 @@
 :root[data-theme='dark'] .workspace-loading,
 :root[data-theme='dark'] .session-loading {
   background: #090909;
-  color: #d7d0ad;
+  color: #e1e6e0;
 }
 
 :root[data-theme='dark'] .theme-toggle {
