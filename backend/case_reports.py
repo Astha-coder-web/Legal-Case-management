@@ -307,6 +307,7 @@ async def _build_report(
             "local_hearing_date": local_hearing.date().isoformat(),
             "local_hearing_time": local_hearing.strftime("%H:%M"),
             "hearing_timezone": timezone_name,
+            "entered_hearing_timezone": case.get("hearing_timezone", timezone_name),
             "notes": case.get("notes", ""),
             "created_at": _aware_utc(case["created_at"]).isoformat() if case.get("created_at") else None,
             "updated_at": _aware_utc(case["updated_at"]).isoformat() if case.get("updated_at") else None,
@@ -329,7 +330,7 @@ async def _build_report(
         and datetime.fromisoformat(item["hearing_at"]) >= current_utc
     )
     last_day = following_day - timedelta(days=1)
-    title = {"daily": "Daily Case Summary", "weekly": "Weekly Case Summary", "monthly": "Monthly Case Summary"}[period]
+    title = {"daily": "Daily Case Hearing Report", "weekly": "Weekly Case Hearing Report", "monthly": "Monthly Case Hearing Report"}[period]
     return {
         "period": period,
         "title": title,
@@ -361,6 +362,39 @@ async def _build_report(
         },
         "groups": groups,
         "items": items,
+    }
+
+
+def _select_report_cases(report: dict[str, Any], case_ids: list[str] | None) -> dict[str, Any]:
+    if case_ids is None:
+        return report
+    selected = set(case_ids)
+    visible = {item["id"] for item in report["items"]}
+    if not selected:
+        raise HTTPException(422, "Select at least one case for the PDF report.")
+    if not selected <= visible:
+        raise HTTPException(404, "One or more selected cases are unavailable for this report.")
+
+    items = [item for item in report["items"] if item["id"] in selected]
+    groups_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in items:
+        groups_by_date[item["local_hearing_date"]].append(item)
+    status_counts = dict(Counter(str(item["status"]).casefold() for item in items))
+    now = datetime.now(timezone.utc)
+    upcoming_count = sum(
+        1 for item in items
+        if str(item["status"]).casefold() != "closed"
+        and datetime.fromisoformat(item["hearing_at"]) >= now
+    )
+    return {
+        **report,
+        "items": items,
+        "groups": [{"date": day, "items": day_items} for day, day_items in sorted(groups_by_date.items())],
+        "summary": {
+            "total_cases": len(items),
+            "upcoming_hearings": upcoming_count,
+            "status_counts": status_counts,
+        },
     }
 
 
@@ -405,28 +439,44 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
     def wrap_text(text: str, width: float, fontsize: float) -> list[str]:
         result: list[str] = []
         for paragraph in text.splitlines() or [""]:
-            words = paragraph.split()
-            if not words:
+            if not paragraph.split():
                 result.append("")
                 continue
             current = ""
-            for word in words:
-                candidate = f"{current} {word}".strip()
-                if current and text_width(candidate, fontsize) > width:
-                    result.append(current)
-                    current = word
-                else:
-                    current = candidate
+            for word in paragraph.split():
+                chunks = [word]
+                if text_width(word, fontsize) > width:
+                    chunks = []
+                    chunk = ""
+                    for character in word:
+                        if chunk and text_width(chunk + character, fontsize) > width:
+                            chunks.append(chunk)
+                            chunk = character
+                        else:
+                            chunk += character
+                    if chunk:
+                        chunks.append(chunk)
+                for chunk in chunks:
+                    candidate = f"{current} {chunk}".strip()
+                    if current and text_width(candidate, fontsize) > width:
+                        result.append(current)
+                        current = chunk
+                    else:
+                        current = candidate
             if current:
                 result.append(current)
         return result
 
-    def write_lines(target_page: Any, lines: list[str], y: float, fontsize: float, *, color: tuple[float, float, float]) -> float:
+    def write_lines(lines: list[str], y: float, fontsize: float, *, color: tuple[float, float, float]) -> float:
+        nonlocal page
         line_height = fontsize * 1.45
         for line in lines:
+            if y + line_height > page.rect.height - 60:
+                page = document.new_page()
+                y = write_header(page, first=False)
             x = margin
             for font_name, run, font in runs_for(line):
-                target_page.insert_text(
+                page.insert_text(
                     (x, y + fontsize),
                     run,
                     fontname=font_name,
@@ -446,38 +496,55 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
             range_info = report["range"]
             date_range = range_info["start_date"] if range_info["start_date"] == range_info["end_date"] else f"{range_info['start_date']} to {range_info['end_date']}"
             details = [
-                f"Period: {date_range} ({range_info['timezone']})",
+                f"Report period: {date_range} ({range_info['timezone']})",
                 f"Profile: {report['profile_name']}",
                 f"Generated: {generated_at.astimezone(ZoneInfo(range_info['timezone'])).strftime('%d %b %Y %H:%M %Z')}",
                 f"Total relevant cases: {report['summary']['total_cases']}",
             ]
+            client = report.get("filters", {}).get("client")
+            if client:
+                details.insert(2, f"Client: {client}")
             detail_lines = [line for detail in details for line in wrap_text(detail, target_page.rect.width - 2 * margin, 9)]
-            return write_lines(target_page, detail_lines, top + 35, 9, color=(0.28, 0.31, 0.32)) + 10
+            y = write_lines(detail_lines, top + 35, 9, color=(0.28, 0.31, 0.32))
+            page.draw_line(fitz.Point(margin, y + 4), fitz.Point(page.rect.width - margin, y + 4), color=(0.78, 0.77, 0.73), width=0.6)
+            return y + 15
         return top + 40
 
     y = write_header(page, first=True)
-    for case in report["items"]:
-        fields = [case["case_name"]]
-        if case["case_number"]:
-            fields.append(f"Case number: {case['case_number']}")
-        fields.extend([
-            f"Profile: {case['profile_name']}",
-            f"Client: {case['client_name']}",
-            f"Case type: {case['case_type']}",
-            f"Court: {case['court_name'] or 'Not specified'}",
-            f"Hearing: {case['local_hearing_date']} {case['local_hearing_time']} {case['hearing_timezone']}",
-            f"Status: {case['status']}",
-        ])
-        if case.get("notes"):
-            notes = case["notes"].strip()
-            if len(notes) > 1000:
-                notes = notes[:997].rstrip() + "..."
-            fields.append(f"Notes: {notes}")
-        lines = [line for field in fields for line in wrap_text(field, page.rect.width - 2 * margin, 9.5)]
-        if y + len(lines) * 15 > page.rect.height - 65:
+    for index, case in enumerate(report["items"], start=1):
+        if y + 30 > page.rect.height - 65:
             page = document.new_page()
             y = write_header(page, first=False)
-        y = write_lines(page, lines, y, 9.5, color=(0.12, 0.15, 0.16)) + 8
+        heading = wrap_text(f"MATTER {index:02d}: {case['case_name']}", page.rect.width - 2 * margin, 12)
+        y = write_lines(heading, y, 12, color=(0.62, 0.43, 0.22)) + 2
+        fields = [
+            f"Client: {case['client_name']}",
+            f"Profile: {case['profile_name']}",
+            f"Case type: {case['case_type']}",
+            f"Status: {case['status']}",
+            f"Court: {case['court_name'] or 'Not specified'}",
+            f"Hearing date and time: {case['local_hearing_date']} at {case['local_hearing_time']} {case['hearing_timezone']}",
+            f"Timezone entered for hearing: {case.get('entered_hearing_timezone') or case['hearing_timezone']}",
+            "CASE SUMMARY / NOTES:",
+            case.get("notes", "").strip() or "No case notes recorded.",
+        ]
+        if case["case_number"]:
+            fields.insert(2, f"Case number: {case['case_number']}")
+        filenames = [attachment.get("filename", "file") for attachment in case.get("attachments", [])]
+        if filenames:
+            fields.extend(["ATTACHED DOCUMENTS:", *filenames])
+        for key, label in (("created_at", "Record created"), ("updated_at", "Last updated")):
+            value = case.get(key)
+            if value:
+                timestamp = datetime.fromisoformat(value)
+                if timestamp.tzinfo is None:
+                    timestamp = timestamp.replace(tzinfo=timezone.utc)
+                fields.append(f"{label}: {timestamp.astimezone(ZoneInfo(report['range']['timezone'])).strftime('%d %b %Y %H:%M %Z')}")
+        lines = [line for field in fields for line in wrap_text(field, page.rect.width - 2 * margin, 9.5)]
+        if y + 50 > page.rect.height - 65:
+            page = document.new_page()
+            y = write_header(page, first=False)
+        y = write_lines(lines, y, 9.5, color=(0.12, 0.15, 0.16)) + 8
         page.draw_line(
             fitz.Point(margin, y - 3),
             fitz.Point(page.rect.width - margin, y - 3),
@@ -485,7 +552,7 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
         )
 
     if not report["items"]:
-        write_lines(page, ["No cases matched this report and its filters."], y + 10, 10, color=(0.35, 0.38, 0.39))
+        write_lines(["No cases matched this report and its filters."], y + 10, 10, color=(0.35, 0.38, 0.39))
 
     page_count = document.page_count
     for page_number, target_page in enumerate(document, start=1):
@@ -561,6 +628,7 @@ def create_case_reports_router(get_database: Any, current_user: Any) -> APIRoute
         case_type: str = Query(default="all", pattern=r"^(all|criminal|civil|family|corporate|property|labor|consumer|other)$"),
         search: str = Query(default="", max_length=200),
         hearing_date: str = Query(default="", max_length=10),
+        case_ids: list[str] | None = Query(default=None),
         database: Any = Depends(get_database),
         user: dict[str, Any] = Depends(current_user),
     ) -> Response:
@@ -568,6 +636,7 @@ def create_case_reports_router(get_database: Any, current_user: Any) -> APIRoute
             period, selected, profile_id, client, report_status, court,
             case_type, search, hearing_date, database, user,
         )
+        report = _select_report_cases(report, case_ids)
         content = _pdf_bytes(report, datetime.now(timezone.utc))
         suffix = selected.replace("-", "")
         filename = f"legalsmart-{period}-{suffix}.pdf"
