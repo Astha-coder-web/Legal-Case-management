@@ -12,7 +12,22 @@ const backendPython = path.join(workspaceRoot, '.venv', 'Scripts', 'python.exe')
 const libreTranslateExe = path.join('D:\\', 'LibreTranslate', '.venv', 'Scripts', 'libretranslate.exe')
 const argosConfigHome = path.join(workspaceRoot, '.runtime', 'argos-config')
 const host = '127.0.0.1'
-const ports = { backend: 8000, libretranslate: 5000, frontend: 5173 }
+function configuredPort(name, fallback) {
+  const value = Number(process.env[name])
+  return Number.isInteger(value) && value > 0 && value < 65536 ? value : fallback
+}
+
+const ports = {
+  backend: configuredPort('LEGALSMART_BACKEND_PORT', 8000),
+  libretranslate: configuredPort('LEGALSMART_LIBRETRANSLATE_PORT', 5000),
+  frontend: configuredPort('LEGALSMART_FRONTEND_PORT', 5173),
+}
+const frontendOrigins = new Set(
+  (process.env.FRONTEND_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
+    .split(',').map((origin) => origin.trim()).filter(Boolean),
+)
+frontendOrigins.add(`http://localhost:${ports.frontend}`)
+frontendOrigins.add(`http://127.0.0.1:${ports.frontend}`)
 
 let stopping = false
 let stopPromise
@@ -33,7 +48,10 @@ const serviceSpecs = [
     ready: isBackendReady,
     command: backendPython,
     args: ['-u', '-m', 'uvicorn', 'backend.main:app', '--reload', '--reload-dir', 'backend', '--host', host, '--port', String(ports.backend)],
-    env: process.env,
+    env: {
+      ...process.env,
+      FRONTEND_ORIGINS: [...frontendOrigins].join(','),
+    },
     cwd: projectRoot,
     timeout: 120_000,
   },
@@ -60,8 +78,11 @@ const serviceSpecs = [
     url: `http://${host}:${ports.frontend}/`,
     ready: isFrontendReady,
     command: process.execPath,
-    args: [path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', host, '--strictPort'],
-    env: process.env,
+    args: [path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', host, '--port', String(ports.frontend), '--strictPort'],
+    env: {
+      ...process.env,
+      LEGALSMART_API_TARGET: `http://${host}:${ports.backend}`,
+    },
     cwd: projectRoot,
     timeout: 30_000,
   },
@@ -215,8 +236,15 @@ async function getJson(url) {
 }
 
 async function isBackendReady() {
-  const payload = await getJson(`http://${host}:${ports.backend}/api/health`)
+  const [payload, schema] = await Promise.all([
+    getJson(`http://${host}:${ports.backend}/api/health`),
+    getJson(`http://${host}:${ports.backend}/openapi.json`),
+  ])
+  const paths = new Set(Object.keys(schema?.paths || {}))
   return payload?.status === 'ok'
+    && paths.has('/api/cases/reports/{period}')
+    && paths.has('/api/translator/pdf')
+    && paths.has('/api/dictionary/english/{word}')
 }
 
 async function isLibreTranslateReady() {
@@ -273,11 +301,11 @@ async function run() {
       console.log(`${spec.name} is already ready on port ${spec.port}; reusing it.`)
     } else {
       const owner = portOwner(spec.port)
-      conflicts.push(`  ${spec.name}: port ${spec.port} is occupied${owner ? ` by ${owner}` : ''}, but ${spec.url} is not the expected healthy service.`)
+      conflicts.push(`  ${spec.name}: port ${spec.port} is occupied${owner ? ` by ${owner}` : ''}, but ${spec.url} is not the restored LegalSmart service version.`)
     }
   }
   if (conflicts.length) {
-    throw new Error(`Cannot start LegalSmart because of port conflict(s):\n${conflicts.join('\n')}\nStop the listed process or free the port, then run npm run dev again.`)
+    throw new Error(`Cannot start LegalSmart because of port conflict(s):\n${conflicts.join('\n')}\nStop the listed process or set LEGALSMART_BACKEND_PORT and LEGALSMART_FRONTEND_PORT to free ports, then run npm run dev again.`)
   }
 
   const backend = serviceSpecs.find((spec) => spec.key === 'backend')

@@ -7,7 +7,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: process.env.LEGALSMART_API_TARGET || 'http://127.0.0.1:8000',
         configure: (proxy) => {
           proxy.on('error', (error, request) => {
             const path = request.url?.split(/[?#]/, 1)[0]
