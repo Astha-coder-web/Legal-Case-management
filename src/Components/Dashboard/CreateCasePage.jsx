@@ -41,11 +41,12 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
   function handleSubmit(event) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    const localHearing = form.get('hearing-at')
+    const hearingDate = form.get('hearing-at')
+    const existingHearingTime = utcToLocalInput(caseItem?.hearing_at).slice(11, 16)
+    const localHearing = hearingDate ? `${hearingDate}T${existingHearingTime || '09:00'}` : ''
     const clientChoice = form.get('client-choice')
 
-    // Fix: convert the datetime-local value to an ISO string WITH timezone offset
-    // so the backend always receives timezone-aware datetimes.
+    // Store a date-only entry at 9 AM locally, preserving an existing time on edit.
     const hearingAtISO = localInputToISO(localHearing)
     if (!hearingAtISO) {
       return // form validation will catch this
@@ -195,24 +196,20 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
           </label>
         </div>
 
-        {/* Hearing date/time — timezone-safe */}
+        {/* Hearing date — stored in the existing timezone-aware hearing field */}
         <div className="form-field-row">
           <label className="workspace-field">
-            <span>Hearing date &amp; time</span>
-            {/*
-              utcToLocalInput converts the stored UTC value to a
-              datetime-local string in the browser's local wall-clock time.
-              On submit, localInputToISO sends it back with the UTC offset.
-            */}
+            <span>Hearing date</span>
             <input
-              defaultValue={utcToLocalInput(caseItem?.hearing_at)}
+              defaultValue={utcToLocalInput(caseItem?.hearing_at).slice(0, 10)}
               name="hearing-at"
-              type="datetime-local"
+              type="date"
               required
             />
             <small>
-              Entered in your local time ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
-              The backend stores it in UTC and converts it for reminders.
+              {caseItem?.hearing_at
+                ? 'The existing hearing time is preserved when you edit this date.'
+                : 'Reminders are scheduled for 9:00 AM in your local time.'}
             </small>
           </label>
         </div>
