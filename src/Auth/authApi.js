@@ -185,7 +185,10 @@ export async function authRequest(path, options = {}) {
   return result ?? {}
 }
 
-export async function authBlobRequest(path) {
+export async function authBlobRequest(
+  path,
+  failureMessage = 'The translated PDF could not be downloaded. Try again.',
+) {
   let response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -209,7 +212,7 @@ export async function authBlobRequest(path) {
     throw new Error(
       typeof result.detail === 'string' && result.detail
         ? result.detail
-        : 'The translated PDF could not be downloaded. Try again.',
+        : failureMessage,
     )
   }
   return response.blob()

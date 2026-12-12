@@ -1,5 +1,6 @@
-import { useState } from 'react'
+﻿import { useState } from 'react'
 import { formatUserDate } from './formatUserDate.js'
+import CaseSummaryReports from './CaseSummaryReports.jsx'
 
 // ---------------------------------------------------------------------------
 // Date helpers
@@ -53,6 +54,9 @@ export default function DashboardHome({
   invoices = [],
   onNavigate,
   onEditCase,
+  initialReportState = null,
+  profiles = [],
+  canCreateCase = true,
   region,
 }) {
   const [now] = useState(() => new Date())
@@ -61,6 +65,17 @@ export default function DashboardHome({
   )
   const [selectedDate, setSelectedDate] = useState('')
   const [selectedCase, setSelectedCase] = useState(null)
+  const [selectedCaseReportState, setSelectedCaseReportState] = useState(null)
+
+  function showCase(item, reportState = null) {
+    setSelectedCase(item)
+    setSelectedCaseReportState(reportState)
+  }
+
+  function closeCase() {
+    setSelectedCase(null)
+    setSelectedCaseReportState(null)
+  }
 
   const today = dateKey(now)
 
@@ -111,7 +126,7 @@ export default function DashboardHome({
   function selectDate(key) {
     setSelectedDate(key)
     const dateCases = casesByDate[key] || []
-    if (dateCases.length === 1) setSelectedCase(dateCases[0])
+    if (dateCases.length === 1) showCase(dateCases[0])
   }
 
   return (
@@ -123,9 +138,9 @@ export default function DashboardHome({
           <h2>Case calendar</h2>
           <p>Hearings and case dates at a glance. Select a date or case to view details.</p>
         </div>
-        <button className="primary-button compact-button" onClick={() => onNavigate('create-case')} type="button">
+        {canCreateCase && <button className="primary-button compact-button" onClick={() => onNavigate('create-case')} type="button">
           <span>New case</span><span aria-hidden="true">+</span>
-        </button>
+        </button>}
       </div>
 
       {/* Calendar */}
@@ -183,7 +198,7 @@ export default function DashboardHome({
                         <button
                           className={`calendar-case calendar-case-${color}`}
                           key={item.id}
-                          onClick={() => setSelectedCase(item)}
+                          onClick={() => showCase(item)}
                           title={`${item.case_name} · ${statusLabel(item, key, today)}`}
                           type="button"
                         >
@@ -210,7 +225,7 @@ export default function DashboardHome({
               <h4>{formatDate(new Date(`${selectedDate}T12:00:00`, region))}</h4>
             </div>
             {selectedDateCases.map((item) => (
-              <button className="selected-day-case" key={item.id} onClick={() => setSelectedCase(item)} type="button">
+              <button className="selected-day-case" key={item.id} onClick={() => showCase(item)} type="button">
                 <span className={`calendar-dot calendar-dot-${caseColor(item, selectedDate, today)}`} />
                 <span>{item.case_number ? `${item.case_number} · ` : ''}{item.case_name}</span>
                 <span>{formatDate(item.hearing_at, region, { timeStyle: 'short' })}</span>
@@ -224,6 +239,13 @@ export default function DashboardHome({
           </p>
         )}
       </section>
+
+      <CaseSummaryReports
+        initialState={initialReportState}
+        onSelectCase={showCase}
+        profiles={profiles}
+        region={region}
+      />
 
       {/* Stats */}
       <div className="overview-stats">
@@ -253,7 +275,7 @@ export default function DashboardHome({
 
       {/* Case detail dialog */}
       {selectedCase && (
-        <div className="case-dialog-backdrop" onClick={() => setSelectedCase(null)}>
+        <div className="case-dialog-backdrop" onClick={closeCase}>
           <section
             aria-labelledby="case-dialog-title"
             aria-modal="true"
@@ -266,9 +288,10 @@ export default function DashboardHome({
                 <span className="eyebrow">CASE DETAILS</span>
                 <h3 id="case-dialog-title">{selectedCase.case_name}</h3>
               </div>
-              <button aria-label="Close case details" className="case-dialog-close" onClick={() => setSelectedCase(null)} type="button">×</button>
+              <button aria-label="Close case details" className="case-dialog-close" onClick={closeCase} type="button">×</button>
             </div>
             <dl className="case-detail-grid">
+              {selectedCase.profile_name && <div><dt>Profile</dt><dd>{selectedCase.profile_name}</dd></div>}
               {selectedCase.case_number && <div><dt>Case number</dt><dd>{selectedCase.case_number}</dd></div>}
               <div><dt>Client</dt><dd>{selectedCase.client_name}</dd></div>
               <div><dt>Case type</dt><dd style={{ textTransform: 'capitalize' }}>{selectedCase.case_type || 'Other'}</dd></div>
@@ -278,6 +301,9 @@ export default function DashboardHome({
                 <dt>Hearing</dt>
                 <dd>{formatDate(selectedCase.hearing_at, region, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
               </div>
+              {selectedCase.updated_at && (
+                <div><dt>Last updated</dt><dd>{formatDate(selectedCase.updated_at, region, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
+              )}
               {selectedCase.notes && (
                 <div className="case-detail-notes"><dt>Notes</dt><dd>{selectedCase.notes}</dd></div>
               )}
@@ -293,14 +319,16 @@ export default function DashboardHome({
               </div>
             )}
             <div className="form-actions">
-              <button className="secondary-button" onClick={() => setSelectedCase(null)} type="button">Close</button>
-              <button
-                className="primary-button compact-button"
-                onClick={() => { setSelectedCase(null); onEditCase(selectedCase) }}
-                type="button"
-              >
-                Edit case
-              </button>
+              <button className="secondary-button" onClick={closeCase} type="button">Close</button>
+              {selectedCase.can_edit !== false && (
+                <button
+                  className="primary-button compact-button"
+                  onClick={() => { onEditCase(selectedCase, selectedCaseReportState); closeCase() }}
+                  type="button"
+                >
+                  Edit case
+                </button>
+              )}
             </div>
           </section>
         </div>

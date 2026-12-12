@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
 
-export default function CreateCasePage({ clients, onSave, onCancel, busy, caseItem }) {
+export default function CreateCasePage({ clients, members = [], canManageAccess = false, onSave, onCancel, busy, caseItem }) {
   const isEditing = Boolean(caseItem)
   const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
   const [creationIdempotencyKey] = useState(() => (
@@ -12,11 +12,14 @@ export default function CreateCasePage({ clients, onSave, onCancel, busy, caseIt
   const [useCustomClient, setUseCustomClient] = useState(
     Boolean(caseItem?.client_name && !hasSavedClient),
   )
+  const [teamSearch, setTeamSearch] = useState('')
+  const [teamAccess, setTeamAccess] = useState(() => ({ ...(caseItem?.team_access || {}) }))
 
   // When caseItem changes (switching from create → edit) reset the custom
   // client toggle so the dropdown pre-selects the stored client correctly.
   useEffect(() => {
     setUseCustomClient(Boolean(caseItem?.client_name && !hasSavedClient))
+    setTeamAccess({ ...(caseItem?.team_access || {}) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caseItem?.id])
 
@@ -51,6 +54,7 @@ export default function CreateCasePage({ clients, onSave, onCancel, busy, caseIt
       // On edit we preserve this; the backend stores it and echoes it back.
       hearing_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       notes: form.get('notes').trim(),
+      team_access: canManageAccess ? teamAccess : undefined,
       attachments: form.getAll('attachments').filter((file) => file.size > 0),
       creation_idempotency_key: creationIdempotencyKey,
     })
@@ -219,6 +223,47 @@ export default function CreateCasePage({ clients, onSave, onCancel, busy, caseIt
           </small>
         </label>
 
+        {canManageAccess && <section className="case-access-section" aria-label="Case access">
+          <div className="page-heading">
+            <span className="eyebrow">PERMISSIONS</span>
+            <h3>Access</h3>
+          </div>
+
+          <div className="case-access-category">
+            <h4>Team Member Access</h4>
+            <input
+              aria-label="Search team members"
+              onChange={(event) => setTeamSearch(event.target.value)}
+              placeholder="Search team members"
+              type="search"
+              value={teamSearch}
+            />
+            {members.length === 0 && <p>No team members yet. Add a registered lawyer from the Team button above.</p>}
+            {members
+              .filter((member) => `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()))
+              .map((member) => (
+                <label className="case-access-row" key={member.user_id || member.id}>
+                  <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
+                  <select
+                    className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
+                    onChange={(event) => setTeamAccess((current) => {
+                      const updated = { ...current }
+                      if (event.target.value) updated[member.user_id] = event.target.value
+                      else delete updated[member.user_id]
+                      return updated
+                    })}
+                    value={teamAccess[member.user_id] || ''}
+                  >
+                    <option value="">Use profile default ({member.case_permission.replaceAll('_', ' ')})</option>
+                    <option value="no_access">No Access</option>
+                    <option value="read_only">Read Only</option>
+                    <option value="read_write">Read + Write</option>
+                  </select>
+                </label>
+              ))}
+          </div>
+        </section>}
+
         <div className="form-actions">
           <button className="secondary-button" onClick={onCancel} type="button">Cancel</button>
           <button className="primary-button compact-button" disabled={busy} type="submit">
@@ -228,7 +273,11 @@ export default function CreateCasePage({ clients, onSave, onCancel, busy, caseIt
         </div>
       </form>
 
-      <p className="privacy-note">Case details are private to your account.</p>
+      <p className="privacy-note">
+        {canManageAccess
+          ? 'Case access is limited to your profile team and the permissions selected above.'
+          : 'Case access follows the permissions granted by the profile owner.'}
+      </p>
     </div>
   )
 }

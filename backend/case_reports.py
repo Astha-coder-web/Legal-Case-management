@@ -1,0 +1,584 @@
+﻿"""Permission-aware case summaries and PDF reports."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import date, datetime, time, timedelta, timezone
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from bson import ObjectId
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
+from pymongo import ASCENDING
+
+from backend.datetime_utils import validate_iana_timezone
+from backend.profiles import permission_level
+
+
+Period = Literal["daily", "weekly", "monthly"]
+DEFAULT_TIME_ZONE = "Asia/Kolkata"
+PDF_FONT_PATH = Path(__file__).parent / "fonts" / "NotoSansDevanagari-Regular.ttf"
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _period_dates(period: Period, selected: str) -> tuple[date, date]:
+    try:
+        if period == "monthly":
+            year, month = (int(part) for part in selected.split("-", 1))
+            first = date(year, month, 1)
+            following_month = date(year + (month == 12), month % 12 + 1, 1)
+            return first, following_month
+        selected_day = date.fromisoformat(selected)
+    except (TypeError, ValueError):
+        expected = "YYYY-MM" if period == "monthly" else "YYYY-MM-DD"
+        raise HTTPException(422, f"The selected period must use {expected} format.") from None
+
+    if period == "weekly":
+        first = selected_day - timedelta(days=selected_day.weekday())
+        return first, first + timedelta(days=7)
+    return selected_day, selected_day + timedelta(days=1)
+
+
+def _selected_timezone(preferences: dict[str, Any]) -> tuple[str, ZoneInfo]:
+    value = preferences.get("language_preferences", {}).get("time_zone", DEFAULT_TIME_ZONE)
+    try:
+        name = validate_iana_timezone(value)
+        return name, ZoneInfo(name)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return DEFAULT_TIME_ZONE, ZoneInfo(DEFAULT_TIME_ZONE)
+
+
+def _permission_from_mapping(mapping: Any, key: str) -> str | None:
+    if not isinstance(mapping, dict):
+        return None
+    value = mapping.get(key)
+    return value if isinstance(value, str) and value in {"no_access", "read_only", "read_write"} else None
+
+
+async def case_access(
+    database: Any,
+    user: dict[str, Any],
+    case: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    memberships_by_profile: dict[ObjectId, dict[str, Any]],
+    clients_by_profile: dict[ObjectId, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Resolve read/write rights from the existing profile and case access maps."""
+    profile_id = profile["_id"]
+    if profile.get("owner_id") == user["_id"]:
+        return {"can_read": True, "can_edit": True, "access_type": "owner"}
+
+    membership = memberships_by_profile.get(profile_id)
+    if membership:
+        permission = membership.get("case_permission", membership.get("permission", "read_only"))
+        if not isinstance(permission, str):
+            permission = "no_access"
+        override = _permission_from_mapping(case.get("team_access"), str(user["_id"]))
+        if override is not None:
+            permission = override
+        legacy_case_ids = membership.get("case_ids")
+        if (
+            "case_permission" not in membership
+            and isinstance(legacy_case_ids, list)
+            and legacy_case_ids
+            and case.get("_id") not in legacy_case_ids
+        ):
+            permission = "no_access"
+        level = permission_level(permission)
+        return {
+            "can_read": level >= 1,
+            "can_edit": level >= 2,
+            "access_type": "team",
+        }
+
+    client_ids = {
+        str(client["_id"])
+        for client in clients_by_profile.get(profile_id, [])
+        if str(client.get("email", "")).strip().casefold()
+        == str(user.get("email", "")).strip().casefold()
+    }
+    client_access = case.get("client_access")
+    if isinstance(client_access, dict):
+        levels = [
+            permission_level(_permission_from_mapping(client_access, client_id))
+            for client_id in client_ids
+        ]
+        level = max(levels, default=0)
+        return {
+            "can_read": level >= 1,
+            "can_edit": level >= 2,
+            "access_type": "client",
+        }
+    return {"can_read": False, "can_edit": False, "access_type": "none"}
+
+
+async def _report_context(database: Any, user: dict[str, Any]) -> dict[str, Any]:
+    email = str(user.get("email", "")).strip().casefold()
+    owned_profiles = await database.profiles.find({
+        "owner_id": user["_id"],
+        "deleted_at": None,
+    }).to_list(length=None)
+    memberships = await database.profile_invitations.find({
+        "$or": [{"user_id": user["_id"]}, {"email": email}],
+        "status": {"$in": ["active", "accepted"]},
+        "deleted_at": None,
+    }).to_list(length=None)
+    memberships_by_profile: dict[ObjectId, dict[str, Any]] = {}
+    for membership in memberships:
+        if membership.get("deleted_at") is not None:
+            continue
+        if membership.get("status") not in ("active", "accepted"):
+            continue
+        if (
+            membership.get("user_id") == user["_id"]
+            or str(membership.get("email", "")).strip().casefold() == email
+        ):
+            memberships_by_profile[membership["profile_id"]] = membership
+
+    clients = await database.clients.find({
+        "email": email,
+        "deleted_at": None,
+    }).to_list(length=None)
+    clients_by_profile: dict[ObjectId, list[dict[str, Any]]] = defaultdict(list)
+    for client in clients:
+        if str(client.get("email", "")).strip().casefold() == email:
+            profile_id = client.get("profile_id")
+            if profile_id is not None:
+                clients_by_profile[profile_id].append(client)
+
+    profile_ids = {profile["_id"] for profile in owned_profiles}
+    profile_ids.update(memberships_by_profile)
+    profile_ids.update(clients_by_profile)
+    profile_docs = await database.profiles.find({
+        "_id": {"$in": list(profile_ids)},
+        "deleted_at": None,
+    }).to_list(length=None) if profile_ids else []
+    profiles = {profile["_id"]: profile for profile in profile_docs}
+
+    preferences = await database.user_preferences.find_one({"user_id": user["_id"]}) or {}
+    timezone_name, tz = _selected_timezone(preferences)
+    return {
+        "profiles": profiles,
+        "memberships": memberships_by_profile,
+        "clients": clients_by_profile,
+        "timezone_name": timezone_name,
+        "timezone": tz,
+    }
+
+
+def _matches_text(value: Any, needle: str) -> bool:
+    return not needle or needle.casefold() in str(value or "").casefold()
+
+
+async def _build_report(
+    database: Any,
+    user: dict[str, Any],
+    period: Period,
+    selected: str,
+    *,
+    profile_id: str | None = None,
+    client: str = "",
+    report_status: str = "all",
+    court: str = "",
+    case_type: str = "all",
+    search: str = "",
+    hearing_date: str = "",
+) -> dict[str, Any]:
+    context = await _report_context(database, user)
+    profiles = context["profiles"]
+    memberships = context["memberships"]
+    clients = context["clients"]
+    tz = context["timezone"]
+    timezone_name = context["timezone_name"]
+    available_profiles = {
+        pid: profile for pid, profile in profiles.items()
+        if profile.get("owner_id") == user["_id"] or pid in memberships or pid in clients
+    }
+
+    if profile_id:
+        try:
+            selected_profile_id = ObjectId(profile_id)
+        except Exception:
+            raise HTTPException(404, "Profile not found") from None
+        selected_profile = profiles.get(selected_profile_id)
+        can_reach_profile = (
+            selected_profile is not None
+            and (
+                selected_profile.get("owner_id") == user["_id"]
+                or selected_profile_id in memberships
+                or selected_profile_id in clients
+            )
+        )
+        if not can_reach_profile:
+            raise HTTPException(404, "Profile not found")
+        report_profiles = {selected_profile_id: selected_profile}
+    else:
+        report_profiles = available_profiles
+
+    first_day, following_day = _period_dates(period, selected)
+    start_local = datetime.combine(first_day, time.min, tzinfo=tz)
+    end_local = datetime.combine(following_day, time.min, tzinfo=tz)
+    start_utc = start_local.astimezone(timezone.utc)
+    end_utc = end_local.astimezone(timezone.utc)
+
+    matching_cases: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    if report_profiles:
+        candidates = await database.cases.find({
+            "profile_id": {"$in": list(report_profiles)},
+            "hearing_at": {"$gte": start_utc, "$lt": end_utc},
+        }).sort([("hearing_at", ASCENDING), ("_id", ASCENDING)]).to_list(length=None)
+        for case in candidates:
+            profile = report_profiles.get(case.get("profile_id"))
+            if profile is None:
+                continue
+            access = await case_access(
+                database,
+                user,
+                case,
+                profile,
+                memberships_by_profile=memberships,
+                clients_by_profile=clients,
+            )
+            if not access["can_read"]:
+                continue
+
+            status_value = str(case.get("status", "active")).casefold()
+            type_value = str(case.get("case_type", "other")).casefold()
+            if report_status != "all" and status_value != report_status.casefold():
+                continue
+            if case_type != "all" and type_value != case_type.casefold():
+                continue
+            if not _matches_text(case.get("client_name"), client):
+                continue
+            if not _matches_text(case.get("court_name"), court):
+                continue
+            if search and not any(_matches_text(case.get(field), search) for field in (
+                "case_name", "case_number", "client_name", "case_type", "court_name", "status", "notes",
+            )):
+                continue
+
+            hearing_at = _aware_utc(case["hearing_at"])
+            # Keep the half-open boundary explicit; this also protects callers
+            # when a lightweight Mongo test double does not combine operators.
+            if not start_utc <= hearing_at < end_utc:
+                continue
+            local_hearing = hearing_at.astimezone(tz)
+            local_date = local_hearing.date().isoformat()
+            if hearing_date and local_date != hearing_date:
+                continue
+            matching_cases.append((case, profile, access))
+
+    items = []
+    attachment_case_ids = [case["_id"] for case, _profile, _access in matching_cases]
+    attachment_docs = await database.attachments.find({
+        "case_id": {"$in": attachment_case_ids},
+    }).to_list(length=None) if attachment_case_ids else []
+    attachments_by_case: dict[ObjectId, list[dict[str, Any]]] = defaultdict(list)
+    for attachment in attachment_docs:
+        attachments_by_case[attachment["case_id"]].append({
+            "id": str(attachment["_id"]),
+            "filename": attachment.get("original_filename", "file"),
+            "content_type": attachment.get("content_type", "application/octet-stream"),
+        })
+
+    for case, profile, access in matching_cases:
+        hearing_at = _aware_utc(case["hearing_at"])
+        local_hearing = hearing_at.astimezone(tz)
+        item = {
+            "id": str(case["_id"]),
+            "profile_id": str(profile["_id"]),
+            "profile_name": profile.get("name", ""),
+            "case_name": case.get("case_name", ""),
+            "case_number": case.get("case_number", ""),
+            "client_name": case.get("client_name", ""),
+            "case_type": case.get("case_type", "other"),
+            "court_name": case.get("court_name", ""),
+            "status": case.get("status", "active"),
+            "hearing_at": hearing_at.isoformat(),
+            "local_hearing_date": local_hearing.date().isoformat(),
+            "local_hearing_time": local_hearing.strftime("%H:%M"),
+            "hearing_timezone": timezone_name,
+            "notes": case.get("notes", ""),
+            "created_at": _aware_utc(case["created_at"]).isoformat() if case.get("created_at") else None,
+            "updated_at": _aware_utc(case["updated_at"]).isoformat() if case.get("updated_at") else None,
+            "attachments": attachments_by_case.get(case["_id"], []),
+            "can_edit": access["can_edit"],
+        }
+        if access["access_type"] == "owner":
+            item["team_access"] = case.get("team_access", {})
+        items.append(item)
+
+    groups_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for item in items:
+        groups_by_date[item["local_hearing_date"]].append(item)
+    groups = [{"date": key, "items": value} for key, value in sorted(groups_by_date.items())]
+    status_counts = dict(Counter(str(item["status"]).casefold() for item in items))
+    current_utc = datetime.now(timezone.utc)
+    upcoming_count = sum(
+        1 for item in items
+        if str(item["status"]).casefold() != "closed"
+        and datetime.fromisoformat(item["hearing_at"]) >= current_utc
+    )
+    last_day = following_day - timedelta(days=1)
+    title = {"daily": "Daily Case Summary", "weekly": "Weekly Case Summary", "monthly": "Monthly Case Summary"}[period]
+    return {
+        "period": period,
+        "title": title,
+        "range": {
+            "start_date": first_day.isoformat(),
+            "end_date": last_day.isoformat(),
+            "start_utc": start_utc.isoformat(),
+            "end_utc_exclusive": end_utc.isoformat(),
+            "timezone": timezone_name,
+        },
+        "profile_id": profile_id,
+        "profile_name": report_profiles[ObjectId(profile_id)].get("name", "") if profile_id else "All Profiles",
+        "available_profiles": [
+            {"id": str(pid), "name": doc.get("name", "")}
+            for pid, doc in sorted(available_profiles.items(), key=lambda entry: str(entry[1].get("name", "")).casefold())
+        ],
+        "filters": {
+            "client": client,
+            "status": report_status,
+            "court": court,
+            "case_type": case_type,
+            "search": search,
+            "hearing_date": hearing_date,
+        },
+        "summary": {
+            "total_cases": len(items),
+            "upcoming_hearings": upcoming_count,
+            "status_counts": status_counts,
+        },
+        "groups": groups,
+        "items": items,
+    }
+
+
+def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
+    try:
+        import fitz
+    except ImportError:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "PDF support is unavailable.") from None
+
+    document = fitz.open()
+    page = document.new_page()
+    margin = 48
+    font_file = str(PDF_FONT_PATH) if PDF_FONT_PATH.is_file() else None
+    latin_font = fitz.Font("helv")
+    devanagari_font = fitz.Font(fontfile=font_file) if font_file else latin_font
+
+    def runs_for(text: str) -> list[tuple[str, str, Any]]:
+        runs: list[tuple[str, str, Any]] = []
+        current_name = ""
+        current_font: Any = None
+        current_text: list[str] = []
+        for character in text:
+            codepoint = ord(character)
+            if latin_font.has_glyph(codepoint):
+                font_name, font = "helv", latin_font
+            elif font_file and devanagari_font.has_glyph(codepoint):
+                font_name, font = "NotoSansDevanagari", devanagari_font
+            else:
+                font_name, font, character = "helv", latin_font, "?"
+            if current_name and font_name != current_name:
+                runs.append((current_name, "".join(current_text), current_font))
+                current_text = []
+            current_name, current_font = font_name, font
+            current_text.append(character)
+        if current_text:
+            runs.append((current_name, "".join(current_text), current_font))
+        return runs
+
+    def text_width(text: str, fontsize: float) -> float:
+        return sum(font.text_length(run, fontsize=fontsize) for _, run, font in runs_for(text))
+
+    def wrap_text(text: str, width: float, fontsize: float) -> list[str]:
+        result: list[str] = []
+        for paragraph in text.splitlines() or [""]:
+            words = paragraph.split()
+            if not words:
+                result.append("")
+                continue
+            current = ""
+            for word in words:
+                candidate = f"{current} {word}".strip()
+                if current and text_width(candidate, fontsize) > width:
+                    result.append(current)
+                    current = word
+                else:
+                    current = candidate
+            if current:
+                result.append(current)
+        return result
+
+    def write_lines(target_page: Any, lines: list[str], y: float, fontsize: float, *, color: tuple[float, float, float]) -> float:
+        line_height = fontsize * 1.45
+        for line in lines:
+            x = margin
+            for font_name, run, font in runs_for(line):
+                target_page.insert_text(
+                    (x, y + fontsize),
+                    run,
+                    fontname=font_name,
+                    fontfile=font_file if font_name == "NotoSansDevanagari" else None,
+                    fontsize=fontsize,
+                    color=color,
+                )
+                x += font.text_length(run, fontsize=fontsize)
+            y += line_height
+        return y
+
+    def write_header(target_page: Any, *, first: bool) -> float:
+        top = 55
+        target_page.insert_text((margin, top), "LegalSmart", fontsize=17, fontname="hebo", color=(0.16, 0.20, 0.22))
+        target_page.insert_text((margin, top + 24), report["title"], fontsize=14, fontname="hebo", color=(0.62, 0.43, 0.22))
+        if first:
+            range_info = report["range"]
+            date_range = range_info["start_date"] if range_info["start_date"] == range_info["end_date"] else f"{range_info['start_date']} to {range_info['end_date']}"
+            details = [
+                f"Period: {date_range} ({range_info['timezone']})",
+                f"Profile: {report['profile_name']}",
+                f"Generated: {generated_at.astimezone(ZoneInfo(range_info['timezone'])).strftime('%d %b %Y %H:%M %Z')}",
+                f"Total relevant cases: {report['summary']['total_cases']}",
+            ]
+            detail_lines = [line for detail in details for line in wrap_text(detail, target_page.rect.width - 2 * margin, 9)]
+            return write_lines(target_page, detail_lines, top + 35, 9, color=(0.28, 0.31, 0.32)) + 10
+        return top + 40
+
+    y = write_header(page, first=True)
+    for case in report["items"]:
+        fields = [case["case_name"]]
+        if case["case_number"]:
+            fields.append(f"Case number: {case['case_number']}")
+        fields.extend([
+            f"Profile: {case['profile_name']}",
+            f"Client: {case['client_name']}",
+            f"Case type: {case['case_type']}",
+            f"Court: {case['court_name'] or 'Not specified'}",
+            f"Hearing: {case['local_hearing_date']} {case['local_hearing_time']} {case['hearing_timezone']}",
+            f"Status: {case['status']}",
+        ])
+        if case.get("notes"):
+            notes = case["notes"].strip()
+            if len(notes) > 1000:
+                notes = notes[:997].rstrip() + "..."
+            fields.append(f"Notes: {notes}")
+        lines = [line for field in fields for line in wrap_text(field, page.rect.width - 2 * margin, 9.5)]
+        if y + len(lines) * 15 > page.rect.height - 65:
+            page = document.new_page()
+            y = write_header(page, first=False)
+        y = write_lines(page, lines, y, 9.5, color=(0.12, 0.15, 0.16)) + 8
+        page.draw_line(
+            fitz.Point(margin, y - 3),
+            fitz.Point(page.rect.width - margin, y - 3),
+            color=(0.88, 0.87, 0.83), width=0.5,
+        )
+
+    if not report["items"]:
+        write_lines(page, ["No cases matched this report and its filters."], y + 10, 10, color=(0.35, 0.38, 0.39))
+
+    page_count = document.page_count
+    for page_number, target_page in enumerate(document, start=1):
+        target_page.draw_line(
+            fitz.Point(margin, target_page.rect.height - 43),
+            fitz.Point(target_page.rect.width - margin, target_page.rect.height - 43),
+            color=(0.78, 0.77, 0.73), width=0.6,
+        )
+        target_page.insert_text(
+            (target_page.rect.width - margin - 55, target_page.rect.height - 26),
+            f"Page {page_number} of {page_count}", fontsize=8, fontname="helv", color=(0.35, 0.38, 0.39),
+        )
+
+    result = document.tobytes(garbage=4, deflate=True)
+    document.close()
+    return result
+
+
+def create_case_reports_router(get_database: Any, current_user: Any) -> APIRouter:
+    router = APIRouter(tags=["Case Reports"])
+
+    async def report_data(
+        period: Period,
+        selected: str,
+        profile_id: str | None,
+        client: str,
+        report_status: str,
+        court: str,
+        case_type: str,
+        search: str,
+        hearing_date: str,
+        database: Any,
+        user: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await _build_report(
+            database, user, period, selected,
+            profile_id=profile_id,
+            client=client,
+            report_status=report_status,
+            court=court,
+            case_type=case_type,
+            search=search,
+            hearing_date=hearing_date,
+        )
+
+    @router.get("/api/cases/reports/{period}")
+    async def get_case_report(
+        period: Period,
+        selected: str = Query(min_length=7, max_length=10),
+        profile_id: str | None = None,
+        client: str = Query(default="", max_length=100),
+        report_status: str = Query(default="all", alias="status", pattern=r"^(all|active|pending|closed)$"),
+        court: str = Query(default="", max_length=160),
+        case_type: str = Query(default="all", pattern=r"^(all|criminal|civil|family|corporate|property|labor|consumer|other)$"),
+        search: str = Query(default="", max_length=200),
+        hearing_date: str = Query(default="", max_length=10),
+        database: Any = Depends(get_database),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> dict[str, Any]:
+        return await report_data(
+            period, selected, profile_id, client, report_status, court,
+            case_type, search, hearing_date, database, user,
+        )
+
+    @router.get("/api/cases/reports/{period}/pdf")
+    async def download_case_report(
+        period: Period,
+        selected: str = Query(min_length=7, max_length=10),
+        profile_id: str | None = None,
+        client: str = Query(default="", max_length=100),
+        report_status: str = Query(default="all", alias="status", pattern=r"^(all|active|pending|closed)$"),
+        court: str = Query(default="", max_length=160),
+        case_type: str = Query(default="all", pattern=r"^(all|criminal|civil|family|corporate|property|labor|consumer|other)$"),
+        search: str = Query(default="", max_length=200),
+        hearing_date: str = Query(default="", max_length=10),
+        database: Any = Depends(get_database),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> Response:
+        report = await report_data(
+            period, selected, profile_id, client, report_status, court,
+            case_type, search, hearing_date, database, user,
+        )
+        content = _pdf_bytes(report, datetime.now(timezone.utc))
+        suffix = selected.replace("-", "")
+        filename = f"legalsmart-{period}-{suffix}.pdf"
+        return Response(
+            content=content,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    return router
