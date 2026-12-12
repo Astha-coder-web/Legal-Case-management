@@ -250,7 +250,7 @@ export default function DashboardHome({
       {/* Stats */}
       <div className="overview-stats">
         <article className="stat-card">
-          <span className="stat-label">ALL MATTERS</span>
+          <span className="stat-label">ALL CASES</span>
           <strong>{cases.length}</strong>
           <button type="button" onClick={() => onNavigate('cases')}>View all cases <span aria-hidden="true">→</span></button>
         </article>
