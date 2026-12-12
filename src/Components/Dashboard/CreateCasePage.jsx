@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
 
-export default function CreateCasePage({ clients, members = [], onSave, onCancel, busy, caseItem }) {
+export default function CreateCasePage({ clients, members = [], canManageAccess = false, onSave, onCancel, busy, caseItem }) {
   const isEditing = Boolean(caseItem)
   const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
   const [creationIdempotencyKey] = useState(() => (
@@ -19,7 +19,7 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
   const [paymentAccess, setPaymentAccess] = useState(() => ({ ...(caseItem?.payment_access || {}) }))
 
   // When caseItem changes (switching from create → edit) reset the custom
-  // client toggle so the dropdown pre-selects the stored client correctly.
+  // client toggle and per-case permissions so the form reflects the stored case.
   useEffect(() => {
     setUseCustomClient(Boolean(caseItem?.client_name && !hasSavedClient))
     setTeamAccess({ ...(caseItem?.team_access || {}) })
@@ -59,13 +59,20 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
       // On edit we preserve this; the backend stores it and echoes it back.
       hearing_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       notes: form.get('notes').trim(),
-      team_access: teamAccess,
-      client_access: clientAccess,
-      payment_access: paymentAccess,
+      team_access: canManageAccess ? teamAccess : undefined,
+      client_access: canManageAccess ? clientAccess : undefined,
+      payment_access: canManageAccess ? paymentAccess : undefined,
       attachments: form.getAll('attachments').filter((file) => file.size > 0),
       creation_idempotency_key: creationIdempotencyKey,
     })
   }
+
+  const filteredMembers = members.filter((member) =>
+    `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()),
+  )
+  const filteredClients = clients.filter((client) =>
+    `${client.name || ''} ${client.email || ''}`.toLowerCase().includes(clientSearch.trim().toLowerCase()),
+  )
 
   return (
     <div className="workspace-page">
@@ -230,7 +237,7 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
           </small>
         </label>
 
-        <section className="case-access-section" aria-label="Case access">
+        {canManageAccess && <section className="case-access-section" aria-label="Case access">
           <div className="page-heading">
             <span className="eyebrow">PERMISSIONS</span>
             <h3>Access</h3>
@@ -245,22 +252,27 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
               type="search"
               value={teamSearch}
             />
-            {members
-              .filter((member) => `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()))
-              .map((member) => (
-                <label className="case-access-row" key={member.user_id || member.id}>
-                  <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
-                  <select
-                    className={`permission-select permission-${(teamAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
-                    onChange={(event) => setTeamAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
-                    value={teamAccess[member.user_id] || 'no_access'}
-                  >
-                    <option value="no_access">No Access</option>
-                    <option value="read_only">Read Only</option>
-                    <option value="read_write">Read + Write</option>
-                  </select>
-                </label>
-              ))}
+            {members.length === 0 && <p>No team members yet. Add a registered lawyer from the Team button above.</p>}
+            {filteredMembers.map((member) => (
+              <label className="case-access-row" key={member.user_id || member.id}>
+                <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
+                <select
+                  className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
+                  onChange={(event) => setTeamAccess((current) => {
+                    const updated = { ...current }
+                    if (event.target.value) updated[member.user_id] = event.target.value
+                    else delete updated[member.user_id]
+                    return updated
+                  })}
+                  value={teamAccess[member.user_id] || ''}
+                >
+                  <option value="">Use profile default ({(member.case_permission || 'read_only').replaceAll('_', ' ')})</option>
+                  <option value="no_access">No Access</option>
+                  <option value="read_only">Read Only</option>
+                  <option value="read_write">Read + Write</option>
+                </select>
+              </label>
+            ))}
           </div>
 
           <div className="case-access-category">
@@ -272,44 +284,42 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
               type="search"
               value={clientSearch}
             />
-            {clients
-              .filter((client) => `${client.name || ''} ${client.email || ''}`.toLowerCase().includes(clientSearch.trim().toLowerCase()))
-              .map((client) => (
-                <label className="case-access-row" key={client.id}>
-                  <span><strong>{client.name}</strong><small>{client.email}</small></span>
-                  <select
-                    className={`permission-select permission-${(clientAccess[client.id] || 'no_access').replaceAll('_', '-')}`}
-                    onChange={(event) => setClientAccess((current) => ({ ...current, [client.id]: event.target.value }))}
-                    value={clientAccess[client.id] || 'no_access'}
-                  >
-                    <option value="no_access">No Access</option>
-                    <option value="read_only">Read Only</option>
-                    <option value="read_write">Read + Write</option>
-                  </select>
-                </label>
-              ))}
+            {clients.length === 0 && <p>No clients in this profile yet.</p>}
+            {filteredClients.map((client) => (
+              <label className="case-access-row" key={client.id}>
+                <span><strong>{client.name}</strong><small>{client.email}</small></span>
+                <select
+                  className={`permission-select permission-${(clientAccess[client.id] || 'no_access').replaceAll('_', '-')}`}
+                  onChange={(event) => setClientAccess((current) => ({ ...current, [client.id]: event.target.value }))}
+                  value={clientAccess[client.id] || 'no_access'}
+                >
+                  <option value="no_access">No Access</option>
+                  <option value="read_only">Read Only</option>
+                  <option value="read_write">Read + Write</option>
+                </select>
+              </label>
+            ))}
           </div>
 
           <div className="case-access-category">
             <h4>Payment Access</h4>
-            {members
-              .filter((member) => `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()))
-              .map((member) => (
-                <label className="case-access-row" key={member.user_id || member.id}>
-                  <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
-                  <select
-                    className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
-                    onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
-                    value={paymentAccess[member.user_id] || 'no_access'}
-                  >
-                    <option value="no_access">No Access</option>
-                    <option value="read_only">Read Only</option>
-                    <option value="read_write">Read + Write</option>
-                  </select>
-                </label>
-              ))}
+            {members.length === 0 && <p>No team members yet. Add a registered lawyer from the Team button above.</p>}
+            {filteredMembers.map((member) => (
+              <label className="case-access-row" key={member.user_id || member.id}>
+                <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
+                <select
+                  className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
+                  onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
+                  value={paymentAccess[member.user_id] || 'no_access'}
+                >
+                  <option value="no_access">No Access</option>
+                  <option value="read_only">Read Only</option>
+                  <option value="read_write">Read + Write</option>
+                </select>
+              </label>
+            ))}
           </div>
-        </section>
+        </section>}
 
         <div className="form-actions">
           <button className="secondary-button" onClick={onCancel} type="button">Cancel</button>
@@ -320,7 +330,11 @@ export default function CreateCasePage({ clients, members = [], onSave, onCancel
         </div>
       </form>
 
-      <p className="privacy-note">Case details are private to your account.</p>
+      <p className="privacy-note">
+        {canManageAccess
+          ? 'Case access is limited to your profile team and the permissions selected above.'
+          : 'Case access follows the permissions granted by the profile owner.'}
+      </p>
     </div>
   )
 }

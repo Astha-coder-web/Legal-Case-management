@@ -8,7 +8,7 @@ function formatDateTime(value, region) {
   })
 }
 
-export default function CasesPage({ cases, clients = [], profiles = [], onCreate, onEdit, onDelete, region }) {
+export default function CasesPage({ cases, clients = [], profiles = [], canCreateCase = true, onCreate, onEdit, onDelete, region }) {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [profileFilter, setProfileFilter] = useState('all')
@@ -61,9 +61,9 @@ export default function CasesPage({ cases, clients = [], profiles = [], onCreate
               <option value="closed">Closed</option>
             </select>
           </label>
-          <button className="primary-button compact-button" onClick={onCreate} type="button">
+          {canCreateCase && <button className="primary-button compact-button" onClick={onCreate} type="button">
             <span>New case</span><span aria-hidden="true">+</span>
-          </button>
+          </button>}
         </div>
       </div>
       <div className="profile-category-tabs" aria-label="Filter by profile">
@@ -140,8 +140,8 @@ export default function CasesPage({ cases, clients = [], profiles = [], onCreate
                 </div>
               )}
               <div className="case-actions">
-                <button className="secondary-button" onClick={() => onEdit(item)} type="button">Edit case</button>
-                <button className="case-delete-button" onClick={() => onDelete(item)} type="button">Delete case</button>
+                {item.can_edit !== false && <button className="secondary-button" onClick={() => onEdit(item)} type="button">Edit case</button>}
+                {item.can_delete !== false && <button className="case-delete-button" onClick={() => onDelete(item)} type="button">Delete case</button>}
               </div>
             </article>
           ))}
@@ -165,11 +165,11 @@ export default function CasesPage({ cases, clients = [], profiles = [], onCreate
       ) : (
         <div className="content-card empty-state">
           <span className="empty-mark" aria-hidden="true">✳</span>
-          <h4>Your cases will find a home here.</h4>
-          <p>Create a case to add its details and schedule a hearing reminder.</p>
-          <button className="primary-button compact-button" onClick={onCreate} type="button">
+          <h4>{canCreateCase ? 'Your cases will find a home here.' : 'No cases have been shared with you yet.'}</h4>
+          <p>{canCreateCase ? 'Create a case to add its details and schedule a hearing reminder.' : 'Ask the profile owner to share a case with your account.'}</p>
+          {canCreateCase && <button className="primary-button compact-button" onClick={onCreate} type="button">
             <span>Create your first case</span><span aria-hidden="true">↗</span>
-          </button>
+          </button>}
         </div>
       )}
       {visibleProfiles.length > 0 && (

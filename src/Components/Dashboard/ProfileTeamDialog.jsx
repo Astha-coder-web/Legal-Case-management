@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { authRequest } from '../../Auth/authApi.js'
 
 const permissionOptions = [
@@ -7,36 +7,46 @@ const permissionOptions = [
   ['read_write', 'Read + Write'],
 ]
 
-const permissionSelectClass = (value) =>
+const permissionSelectClass = (value = 'no_access') =>
   `permission-select permission-${value.replaceAll('_', '-')}`
+
+const defaultPermissions = {
+  case_permission: 'read_only',
+  client_permission: 'read_only',
+  payment_permission: 'no_access',
+}
 
 export default function ProfileTeamDialog({ profileId, profileName, open, onClose, onChanged }) {
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState([])
   const [members, setMembers] = useState([])
   const [selected, setSelected] = useState(null)
-  const [permissions, setPermissions] = useState({
-    case_permission: 'read_only',
-    client_permission: 'read_only',
-    payment_permission: 'no_access',
-  })
+  const [permissions, setPermissions] = useState(defaultPermissions)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  async function loadMembers() {
+  const loadMembers = useCallback(async () => {
     if (!profileId) return
     const result = await authRequest(`/api/profiles/${profileId}/members`)
     setMembers(result.items || [])
-  }
+  }, [profileId])
 
   useEffect(() => {
-    if (open && profileId) loadMembers().catch((loadError) => setError(loadError.message))
+    if (!open || !profileId) return undefined
+    let active = true
+    authRequest(`/api/profiles/${profileId}/members`)
+      .then((result) => {
+        if (active) setMembers(result.items || [])
+      })
+      .catch((loadError) => {
+        if (active) setError(loadError.message)
+      })
+    return () => { active = false }
   }, [open, profileId])
 
   useEffect(() => {
     if (!open || query.trim().length < 2) {
-      setMatches([])
-      return
+      return undefined
     }
     const timeout = window.setTimeout(async () => {
       try {
@@ -56,11 +66,12 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
     setBusy(true)
     setError('')
     try {
-      await authRequest(`/api/profiles/${profileId}/invitations`, {
+      await authRequest(`/api/profiles/${profileId}/members`, {
         method: 'POST',
         body: JSON.stringify({ user_id: selected.id, ...permissions }),
       })
       setSelected(null)
+      setPermissions(defaultPermissions)
       setQuery('')
       setMatches([])
       await loadMembers()
@@ -76,7 +87,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
     setBusy(true)
     setError('')
     try {
-      await authRequest(`/api/profiles/${profileId}/members/${member.id}`, {
+      await authRequest(`/api/profiles/${profileId}/team-members/${member.id}`, {
         method: 'PUT',
         body: JSON.stringify({
           case_permission: field === 'case_permission' ? value : member.case_permission,
@@ -98,7 +109,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
     setBusy(true)
     setError('')
     try {
-      await authRequest(`/api/profiles/${profileId}/members/${member.id}`, { method: 'DELETE' })
+      await authRequest(`/api/profiles/${profileId}/team-members/${member.id}`, { method: 'DELETE' })
       await loadMembers()
       onChanged?.()
     } catch (removeError) {
@@ -123,7 +134,12 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
         <label className="workspace-field">
           <span>Search registered users</span>
           <input
-            onChange={(event) => { setQuery(event.target.value); setSelected(null) }}
+            onChange={(event) => {
+              const nextQuery = event.target.value
+              setQuery(nextQuery)
+              setSelected(null)
+              if (nextQuery.trim().length < 2) setMatches([])
+            }}
             placeholder="Search by name or registered email"
             type="search"
             value={query}
@@ -183,10 +199,10 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
                 <label key={field}>
                   <span>{label}</span>
                   <select
-                    className={permissionSelectClass(member[field])}
+                    className={permissionSelectClass(member[field] || 'no_access')}
                     disabled={busy}
                     onChange={(event) => updateMember(member, field, event.target.value)}
-                    value={member[field]}
+                    value={member[field] || 'no_access'}
                   >
                     {permissionOptions.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                   </select>

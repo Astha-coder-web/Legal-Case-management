@@ -69,6 +69,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [profileOverview, setProfileOverview] = useState([])
   const [activeProfileId, setActiveProfileId] = useState('')
   const [profileMembers, setProfileMembers] = useState([])
+  const [editingProfileMembers, setEditingProfileMembers] = useState([])
   const [profileTeamOpen, setProfileTeamOpen] = useState(false)
   const [paymentProviderStatus, setPaymentProviderStatus] = useState({})
   const [caseBillingUsage, setCaseBillingUsage] = useState(null)
@@ -111,6 +112,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   )
   const handledReminders = useRef(new Set())
   const activeProfile = profiles.find((profile) => profile.id === activeProfileId)
+  const isActiveProfileOwner = activeProfile?.owner_id === user?.id
+  const canCreateCase = isActiveProfileOwner || activeProfile?.case_permission === 'read_write'
+  const canReadClients = isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.client_permission)
+  const canWriteClients = isActiveProfileOwner || activeProfile?.client_permission === 'read_write'
+  const canDeleteClients = isActiveProfileOwner || activeProfile?.role === 'administrator'
 
   useEffect(() => {
     document.title = `${pageTitles[currentPage] || 'Dashboard'} | LegalSmart`
@@ -257,6 +263,21 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     } finally {
       setSaving(false)
     }
+  }
+
+  function openCaseEditor(item, returnPath, summaryState = null) {
+    setEditingCase(item)
+    setEditingReturnPath(returnPath)
+    setReportReturnState(summaryState)
+    const targetProfile = profiles.find((profile) => profile.id === item.profile_id)
+    if (targetProfile?.owner_id === user?.id) {
+      authRequest(`/api/profiles/${targetProfile.id}/members`)
+        .then((memberData) => setEditingProfileMembers(memberData.items || []))
+        .catch(() => setEditingProfileMembers([]))
+    } else {
+      setEditingProfileMembers([])
+    }
+    navigate('/dashboard/create-case')
   }
 
   async function enableNotifications() {
@@ -626,12 +647,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             invoices={invoices}
             initialReportState={reportReturnState}
             profiles={profiles}
-            onEditCase={(item, reportState) => {
-              setEditingCase(item)
-              setEditingReturnPath('/dashboard')
-              setReportReturnState(reportState)
-              setPage('create-case')
-            }}
+                onEditCase={(item, reportState) => openCaseEditor(item, '/dashboard', reportState)}
             onNavigate={setPage}
             payments={payments}
             region={settings?.language_preferences}
@@ -676,6 +692,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
 
   // Determine active sidebar page from current route
   function handleNavigate(page) {
+    if (page === 'create-case') {
+      setEditingCase(null)
+      setEditingReturnPath('')
+      setReportReturnState(null)
+    }
     navigate(`/dashboard/${page === 'overview' ? '' : page}`)
   }
 
@@ -742,7 +763,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           >
             + Profile
           </button>
-          {activeProfile && (
+          {isActiveProfileOwner && (
             <button
               className="secondary-button profile-create-button"
               disabled={saving}
@@ -779,6 +800,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
 
       <div className="workspace-layout">
         <Sidebar
+          canCreateCase={canCreateCase}
           featureAccess={caseBillingUsage?.feature_access}
           isAdmin={user?.is_admin}
           onNavigate={handleNavigate}
@@ -805,15 +827,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               <DashboardHome
                 cases={cases}
                 clients={clients}
+                canCreateCase={canCreateCase}
                 initialReportState={reportReturnState}
                 profiles={profiles}
                 payments={payments}
-                onEditCase={(item, reportState) => {
-                  setEditingCase(item)
-                  setEditingReturnPath('/dashboard')
-                  setReportReturnState(reportState)
-                  navigate('/dashboard/create-case')
-                }}
+                onEditCase={(item, reportState) => openCaseEditor(item, '/dashboard', reportState)}
                 onNavigate={handleNavigate}
               />
             } />
@@ -821,11 +839,20 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             <Route path="create-case" element={
               linkedEditCaseId && !linkedEditCaseItem
                 ? <Navigate to={`/dashboard/cases?caseId=${encodeURIComponent(linkedEditCaseId)}`} replace />
+                : activeEditingCase?.can_edit === false
+                  ? <div className="content-card empty-state"><h4>You have read-only access to this case.</h4><p>Ask the profile owner to change your case permissions.</p></div>
+                  : !activeEditingCase && !canCreateCase
+                    ? <div className="content-card empty-state"><h4>You cannot create cases in this profile.</h4><p>Ask the profile owner for case write access.</p></div>
                 : <CreateCasePage
                     busy={saving}
                     caseItem={activeEditingCase}
-                    clients={clients}
-                    members={profileMembers}
+                    clients={activeEditingCase
+                      ? allProfileClients.filter((clientItem) => clientItem.profile_id === activeEditingCase.profile_id)
+                      : clients}
+                    members={activeEditingCase ? editingProfileMembers : profileMembers}
+                    canManageAccess={activeEditingCase
+                      ? profiles.find((profile) => profile.id === activeEditingCase.profile_id)?.owner_id === user?.id
+                      : isActiveProfileOwner}
                     onCancel={() => {
                       setEditingCase(null)
                       navigate(editingReturnPath || '/dashboard')
@@ -844,6 +871,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 : <CasesPage
                     cases={allProfileCases}
                     clients={allProfileClients}
+                    canCreateCase={canCreateCase}
                     profiles={profileOverview}
                     onCreate={() => {
                       setEditingCase(null)
@@ -853,10 +881,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                     }}
                     onDelete={deleteCase}
                     onEdit={(item) => {
-                      setEditingCase(item)
-                      setEditingReturnPath('/dashboard/cases')
-                      setReportReturnState(null)
-                      navigate('/dashboard/create-case')
+                      openCaseEditor(item, '/dashboard/cases')
                     }}
                   />
             } />
@@ -889,6 +914,9 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             <Route path="clients" element={
               <ClientsPage
                 busy={saving}
+                canDelete={canDeleteClients}
+                canRead={canReadClients}
+                canWrite={canWriteClients}
                 clients={clients}
                 onSave={saveClient}
                 onUpdate={updateClient}

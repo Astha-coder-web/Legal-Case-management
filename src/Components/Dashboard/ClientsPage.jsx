@@ -61,7 +61,16 @@ function readForm(form) {
   }
 }
 
-export default function ClientsPage({ clients, onSave, onUpdate, onDelete, busy }) {
+export default function ClientsPage({
+  clients,
+  onSave,
+  onUpdate,
+  onDelete,
+  busy,
+  canRead = true,
+  canWrite = true,
+  canDelete = true,
+}) {
   const [isAdding, setIsAdding] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState(null)
@@ -101,15 +110,24 @@ export default function ClientsPage({ clients, onSave, onUpdate, onDelete, busy 
             {clients.length === 1 ? 'client' : 'clients'} in your private directory.
           </p>
         </div>
-        <button
+        {canRead && canWrite && <button
           className="primary-button compact-button"
           onClick={() => { setIsAdding((v) => !v); setEditingId(null) }}
           type="button"
         >
           <span>{isAdding ? 'Close form' : 'Add client'}</span>
           <span aria-hidden="true">{isAdding ? '−' : '+'}</span>
-        </button>
+        </button>}
       </div>
+
+      {!canRead ? (
+        <div className="content-card empty-state">
+          <span className="empty-mark" aria-hidden="true">♧</span>
+          <h4>You do not have access to clients in this profile.</h4>
+          <p>Ask the profile owner to grant client read or write access for your account.</p>
+        </div>
+      ) : (
+        <>
 
       {/* Search */}
       {clients.length > 0 && (
@@ -188,22 +206,22 @@ export default function ClientsPage({ clients, onSave, onUpdate, onDelete, busy 
                     {client.phone && <a href={`tel:${client.phone}`}>{client.phone}</a>}
                     {client.notes && <p>{client.notes}</p>}
                   </div>
-                  <div className="case-actions" style={{ marginLeft: 'auto', alignSelf: 'flex-start' }}>
-                    <button
+                  {(canWrite || canDelete) && <div className="case-actions" style={{ marginLeft: 'auto', alignSelf: 'flex-start' }}>
+                    {canWrite && <button
                       className="secondary-button"
                       onClick={() => { setEditingId(client.id); setIsAdding(false) }}
                       type="button"
                     >
                       Edit
-                    </button>
-                    <button
+                    </button>}
+                    {canDelete && <button
                       className="case-delete-button"
                       onClick={() => setConfirmDeleteId(client.id)}
                       type="button"
                     >
                       Remove
-                    </button>
-                  </div>
+                    </button>}
+                  </div>}
                 </>
               )}
             </article>
@@ -223,17 +241,19 @@ export default function ClientsPage({ clients, onSave, onUpdate, onDelete, busy 
           <div className="content-card empty-state">
             <span className="empty-mark" aria-hidden="true">♧</span>
             <h4>Your client directory starts here.</h4>
-            <p>Add a client to keep their contact details close to their matters.</p>
-            <button
+            <p>{canWrite ? 'Add a client to keep their contact details close to their matters.' : 'Clients shared with you will appear here.'}</p>
+            {canWrite && <button
               className="primary-button compact-button"
               onClick={() => setIsAdding(true)}
               type="button"
             >
               <span>Add your first client</span>
               <span aria-hidden="true">↗</span>
-            </button>
+            </button>}
           </div>
         )
+      )}
+        </>
       )}
     </div>
   )

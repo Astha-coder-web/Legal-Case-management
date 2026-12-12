@@ -56,6 +56,7 @@ export default function DashboardHome({
   onEditCase,
   initialReportState = null,
   profiles = [],
+  canCreateCase = true,
   region,
 }) {
   const [now] = useState(() => new Date())
@@ -137,9 +138,9 @@ export default function DashboardHome({
           <h2>Case calendar</h2>
           <p>Hearings and case dates at a glance. Select a date or case to view details.</p>
         </div>
-        <button className="primary-button compact-button" onClick={() => onNavigate('create-case')} type="button">
+        {canCreateCase && <button className="primary-button compact-button" onClick={() => onNavigate('create-case')} type="button">
           <span>New case</span><span aria-hidden="true">+</span>
-        </button>
+        </button>}
       </div>
 
       {/* Calendar */}
