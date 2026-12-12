@@ -175,6 +175,8 @@ class CaseCreate(RequestModel):
     court_name: str = Field(default="", max_length=160)
     status: str = Field(default="active", pattern=r"^(active|pending|closed)$")
     hearing_at: datetime
+    next_hearing_at: datetime | None = None
+    next_hearing_note: str = Field(default="", max_length=2000)
     hearing_timezone: str = Field(default="UTC", min_length=1, max_length=64)
     notes: str = Field(default="", max_length=4000)
     team_access: dict[str, str] = Field(default_factory=dict)
@@ -198,6 +200,16 @@ class CaseCreate(RequestModel):
     @classmethod
     def _require_tz(cls, v: datetime) -> datetime:
         return require_utc(v)
+
+    @field_validator("next_hearing_at")
+    @classmethod
+    def _require_next_hearing_tz(cls, v: datetime | None) -> datetime | None:
+        return require_utc(v) if v else None
+
+    @field_validator("next_hearing_note")
+    @classmethod
+    def _strip_next_hearing_note(cls, v: str) -> str:
+        return v.strip()
 
     @field_validator("hearing_timezone")
     @classmethod
@@ -774,6 +786,11 @@ async def create_case_record(
         "court_name": body.court_name,
         "status": body.status,
         "hearing_at": body.hearing_at,
+        "hearing_history": [{
+            "hearing_at": body.hearing_at,
+            "note": "",
+            "hearing_timezone": body.hearing_timezone,
+        }],
         **hearing_display_fields(body.hearing_at, body.hearing_timezone),
         "notes": body.notes.strip(),
         "team_access": team_access,
@@ -1557,7 +1574,10 @@ async def update_case(
         raise HTTPException(403, "You do not have write access to this case")
 
     now = now_utc()
-    display = hearing_display_fields(body.hearing_at, body.hearing_timezone)
+    hearing_at = body.next_hearing_at or body.hearing_at
+    if body.next_hearing_at and body.next_hearing_at <= now:
+        raise HTTPException(422, "Next hearing date must be in the future")
+    display = hearing_display_fields(hearing_at, body.hearing_timezone)
     fields = {
         "case_name": body.case_name,
         "client_name": body.client_name,
@@ -1566,11 +1586,31 @@ async def update_case(
         "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
         "court_name": body.court_name,
         "status": body.status,
-        "hearing_at": body.hearing_at,
+        "hearing_at": hearing_at,
         **display,
         "notes": body.notes.strip(),
         "updated_at": now,
     }
+    if hearing_at != case.get("hearing_at"):
+        history = list(case.get("hearing_history") or [])
+        if not history:
+            history.append({
+                "hearing_at": case["hearing_at"],
+                "note": "",
+                "hearing_timezone": case.get("hearing_timezone", body.hearing_timezone),
+            })
+        elif history[-1].get("hearing_at") != case.get("hearing_at"):
+            history.append({
+                "hearing_at": case["hearing_at"],
+                "note": "",
+                "hearing_timezone": case.get("hearing_timezone", body.hearing_timezone),
+            })
+        history.append({
+            "hearing_at": hearing_at,
+            "note": body.next_hearing_note if body.next_hearing_at else "",
+            "hearing_timezone": body.hearing_timezone,
+        })
+        fields["hearing_history"] = history
     if profile.get("owner_id") == user["_id"]:
         team_access, client_access, payment_access = await _clean_case_access_maps(
             db, profile, user, body.team_access, body.client_access, body.payment_access,
@@ -1580,7 +1620,7 @@ async def update_case(
         fields["payment_access"] = payment_access
     await db.cases.update_one({"_id": oid, "profile_id": profile["_id"]}, {"$set": fields})
 
-    should_remind = body.hearing_at > now and body.status != "closed"
+    should_remind = hearing_at > now and body.status != "closed"
     reminder_user_id = case.get("user_id") or user["_id"]
     reminder_user = await db.users.find_one({"_id": reminder_user_id}) or user
     reminder_fields = {

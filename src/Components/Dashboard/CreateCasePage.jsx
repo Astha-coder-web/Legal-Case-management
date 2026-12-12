@@ -3,6 +3,12 @@ import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
 
 const CASE_TYPES = ['criminal', 'civil', 'family', 'corporate', 'property', 'labor', 'consumer', 'other']
 
+function tomorrowDateInput() {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  return new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+}
+
 export default function CreateCasePage({ clients, members = [], canManageAccess = false, onSave, onCancel, busy, caseItem }) {
   const isEditing = Boolean(caseItem)
   const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
@@ -44,6 +50,7 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
     const hearingDate = form.get('hearing-at')
     const existingHearingTime = utcToLocalInput(caseItem?.hearing_at).slice(11, 16)
     const localHearing = hearingDate ? `${hearingDate}T${existingHearingTime || '09:00'}` : ''
+    const nextHearingDate = form.get('next-hearing-date')
     const clientChoice = form.get('client-choice')
 
     // Store a date-only entry at 9 AM locally, preserving an existing time on edit.
@@ -63,6 +70,8 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
       court_name:       form.get('court-name').trim(),
       status:           form.get('status'),
       hearing_at:       hearingAtISO,
+      next_hearing_at:  nextHearingDate ? localInputToISO(`${nextHearingDate}T09:00`) : null,
+      next_hearing_note: form.get('next-hearing-note')?.trim() || '',
       // Always send the browser's current IANA timezone name.
       // On edit we preserve this; the backend stores it and echoes it back.
       hearing_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -213,6 +222,20 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
             </small>
           </label>
         </div>
+
+        {isEditing && <div className="hearing-follow-up-section">
+          <h3>Add next hearing</h3>
+          <div className="form-field-row">
+            <label className="workspace-field">
+              <span>Next hearing date <small>Optional</small></span>
+              <input min={tomorrowDateInput()} name="next-hearing-date" type="date" />
+            </label>
+            <label className="workspace-field">
+              <span>Note for this hearing <small>Optional</small></span>
+              <textarea maxLength={2000} name="next-hearing-note" placeholder="Add a note about the next hearing" rows={2} />
+            </label>
+          </div>
+        </div>}
 
         {/* Notes */}
         <label className="workspace-field">

@@ -36,10 +36,20 @@ function caseColor(item, hearingDay, today) {
   return item.status === 'pending' ? 'pending' : 'active'
 }
 
+function calendarColor(item, hearingDay, today, isCurrent = true) {
+  if (hearingDay < today) return 'missed'
+  return isCurrent ? caseColor(item, hearingDay, today) : 'previous'
+}
+
+function calendarStatusLabel(item, hearingDay, today, isCurrent = true) {
+  if (hearingDay < today) return 'Past hearing date'
+  return isCurrent ? statusLabel(item, hearingDay, today) : 'Previous hearing date'
+}
+
 function statusLabel(item, hearingDay, today) {
   const color = caseColor(item, hearingDay, today)
   if (color === 'previous') return 'Closed'
-  if (color === 'missed') return 'Missed'
+  if (color === 'missed') return 'Hearing date passed'
   return color === 'pending' ? 'Pending' : 'Active'
 }
 
@@ -91,10 +101,20 @@ export default function DashboardHome({
     return { date, key: dateKey(date), inMonth: date.getMonth() === displayedMonth.getMonth() }
   })
 
-  // Group cases by their LOCAL hearing date
+  // Keep every hearing date on the calendar, including passed dates.
   const casesByDate = cases.reduce((acc, item) => {
-    const key = utcISOToLocalDateKey(item.hearing_at)
-    acc[key] = [...(acc[key] || []), item]
+    const hearings = item.hearing_history?.length
+      ? item.hearing_history
+      : [{ hearing_at: item.hearing_at, note: '' }]
+    hearings.forEach((hearing, index) => {
+      const key = utcISOToLocalDateKey(hearing.hearing_at)
+      acc[key] = [...(acc[key] || []), {
+        caseItem: item,
+        hearing,
+        eventKey: `${item.id}-${index}`,
+        isCurrent: index === hearings.length - 1,
+      }]
+    })
     return acc
   }, {})
 
@@ -126,7 +146,7 @@ export default function DashboardHome({
   function selectDate(key) {
     setSelectedDate(key)
     const dateCases = casesByDate[key] || []
-    if (dateCases.length === 1) showCase(dateCases[0])
+    if (dateCases.length === 1) showCase(dateCases[0].caseItem)
   }
 
   return (
@@ -159,7 +179,7 @@ export default function DashboardHome({
 
         <div className="calendar-legend" aria-label="Case status legend">
           <span><i className="calendar-dot calendar-dot-active" />Active</span>
-          <span><i className="calendar-dot calendar-dot-missed" />Missed hearing</span>
+          <span><i className="calendar-dot calendar-dot-missed" />Past hearing date</span>
           <span><i className="calendar-dot calendar-dot-pending" />Pending</span>
           <span><i className="calendar-dot calendar-dot-previous" />Closed / previous</span>
         </div>
@@ -192,17 +212,19 @@ export default function DashboardHome({
                     {date.getDate()}
                   </button>
                   <div className="calendar-day-cases">
-                    {dayCases.slice(0, 2).map((item) => {
-                      const color = caseColor(item, key, today)
+                    {dayCases.slice(0, 2).map((event) => {
+                      const { caseItem: item, eventKey, isCurrent } = event
+                      const color = calendarColor(item, key, today, isCurrent)
                       return (
                         <button
                           className={`calendar-case calendar-case-${color}`}
-                          key={item.id}
+                          key={eventKey}
                           onClick={() => showCase(item)}
-                          title={`${item.case_name} · ${statusLabel(item, key, today)}`}
+                          title={`${item.case_name} · ${calendarStatusLabel(item, key, today, isCurrent)}`}
                           type="button"
                         >
-                          {item.case_number ? `${item.case_number} · ` : ''}{item.case_name}
+                          <i aria-hidden="true" className={`calendar-dot calendar-dot-${color}`} />
+                          <span className="calendar-case-label">{item.case_number ? `${item.case_number} · ` : ''}{item.case_name}</span>
                         </button>
                       )
                     })}
@@ -224,11 +246,11 @@ export default function DashboardHome({
               <span className="eyebrow">CASES ON THIS DATE</span>
               <h4>{formatDate(new Date(`${selectedDate}T12:00:00`, region))}</h4>
             </div>
-            {selectedDateCases.map((item) => (
-              <button className="selected-day-case" key={item.id} onClick={() => showCase(item)} type="button">
-                <span className={`calendar-dot calendar-dot-${caseColor(item, selectedDate, today)}`} />
+            {selectedDateCases.map(({ caseItem: item, hearing, eventKey, isCurrent }) => (
+              <button className="selected-day-case" key={eventKey} onClick={() => showCase(item)} type="button">
+                <span className={`calendar-dot calendar-dot-${calendarColor(item, selectedDate, today, isCurrent)}`} />
                 <span>{item.case_number ? `${item.case_number} · ` : ''}{item.case_name}</span>
-                <span>{formatDate(item.hearing_at, region, { timeStyle: 'short' })}</span>
+                <span>{formatDate(hearing.hearing_at, region, { timeStyle: 'short' })}</span>
               </button>
             ))}
           </div>
@@ -297,10 +319,6 @@ export default function DashboardHome({
               <div><dt>Case type</dt><dd style={{ textTransform: 'capitalize' }}>{selectedCase.case_type_other || selectedCase.case_type || 'Other'}</dd></div>
               <div><dt>Status</dt><dd style={{ textTransform: 'capitalize' }}>{statusLabel(selectedCase, utcISOToLocalDateKey(selectedCase.hearing_at), today)}</dd></div>
               {selectedCase.court_name && <div><dt>Court</dt><dd>{selectedCase.court_name}</dd></div>}
-              <div>
-                <dt>Hearing</dt>
-                <dd>{formatDate(selectedCase.hearing_at, region, { dateStyle: 'medium', timeStyle: 'short' })}</dd>
-              </div>
               {selectedCase.updated_at && (
                 <div><dt>Last updated</dt><dd>{formatDate(selectedCase.updated_at, region, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
               )}
@@ -308,6 +326,23 @@ export default function DashboardHome({
                 <div className="case-detail-notes"><dt>Notes</dt><dd>{selectedCase.notes}</dd></div>
               )}
             </dl>
+            <div className="case-hearing-history">
+              <strong>Hearing dates</strong>
+              <ol>
+                {(selectedCase.hearing_history?.length
+                  ? selectedCase.hearing_history
+                  : [{ hearing_at: selectedCase.hearing_at, note: '' }]
+                ).map((hearing, index, history) => (
+                  <li key={`${hearing.hearing_at}-${index}`}>
+                    <span>{index === history.length - 1
+                      ? utcISOToLocalDateKey(hearing.hearing_at) < today ? 'Latest hearing' : 'Next hearing'
+                      : 'Previous hearing'}</span>
+                    <time dateTime={hearing.hearing_at}>{formatDate(hearing.hearing_at, region, { dateStyle: 'medium' })}</time>
+                    {hearing.note && <p>{hearing.note}</p>}
+                  </li>
+                ))}
+              </ol>
+            </div>
             {selectedCase.attachments?.length > 0 && (
               <div className="case-detail-attachments">
                 <strong>Attachments</strong>

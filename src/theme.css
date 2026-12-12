@@ -365,6 +365,7 @@
 :root[data-theme='dark'] .selected-day-cases,
 :root[data-theme='dark'] .case-dialog-header,
 :root[data-theme='dark'] .case-dialog .form-actions,
+:root[data-theme='dark'] .case-hearing-history,
 :root[data-theme='dark'] .case-notes,
 :root[data-theme='dark'] .case-actions {
   border-color: #39331d;
@@ -381,6 +382,21 @@
 
 :root[data-theme='dark'] .case-dialog-header h3 {
   color: #fff3ae;
+}
+
+:root[data-theme='dark'] .case-hearing-history li {
+  border-color: #f3c915;
+  background: #29230e;
+}
+
+:root[data-theme='dark'] .case-hearing-history li time,
+:root[data-theme='dark'] .case-hearing-history li p {
+  color: #eee8ca;
+}
+
+:root[data-theme='dark'] .case-hearing-history > strong,
+:root[data-theme='dark'] .case-hearing-history li > span {
+  color: #d1d8d5;
 }
 
 :root[data-theme='dark'] .case-detail-grid dt,

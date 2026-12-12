@@ -305,6 +305,14 @@ async def _build_report(
             "court_name": case.get("court_name", ""),
             "status": case.get("status", "active"),
             "hearing_at": hearing_at.isoformat(),
+            "hearing_history": [
+                {
+                    "hearing_at": _aware_utc(entry["hearing_at"]).isoformat(),
+                    "note": entry.get("note", ""),
+                    "hearing_timezone": entry.get("hearing_timezone", timezone_name),
+                }
+                for entry in case.get("hearing_history", [])
+            ],
             "local_hearing_date": local_hearing.date().isoformat(),
             "local_hearing_time": local_hearing.strftime("%H:%M"),
             "hearing_timezone": timezone_name,

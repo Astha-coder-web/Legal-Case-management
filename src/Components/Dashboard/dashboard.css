@@ -788,7 +788,7 @@
 }
 
 .calendar-dot-missed {
-  background: #c15d53;
+  background: #8b1e1e;
 }
 
 .calendar-dot-pending,
@@ -869,7 +869,9 @@
 
 .calendar-case,
 .calendar-more {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   overflow: hidden;
   width: 100%;
   padding: 3px 4px;
@@ -886,9 +888,17 @@
 }
 
 .calendar-case-missed {
-  border-left-color: #c15d53;
+  border-left-color: #8b1e1e;
   background: #faefed;
-  color: #994d44;
+  color: #7d2020;
+}
+
+.calendar-case-label {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .calendar-case-pending,
@@ -1040,6 +1050,58 @@
 .case-detail-attachments a {
   color: #765b38;
   font-size: 10px;
+}
+
+.case-hearing-history {
+  display: grid;
+  gap: 9px;
+  padding-top: 14px;
+  border-top: 1px solid var(--workspace-line);
+}
+
+.hearing-follow-up-section {
+  padding-top: 5px;
+}
+
+.hearing-follow-up-section h3 {
+  margin: 8px 0 12px;
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 20px;
+  font-weight: 400;
+}
+
+.case-hearing-history > strong,
+.case-hearing-history li > span {
+  color: #858984;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.case-hearing-history ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.case-hearing-history li {
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border-left: 2px solid #b99161;
+  background: rgba(185, 145, 97, 0.07);
+}
+
+.case-hearing-history li time,
+.case-hearing-history li p {
+  margin: 0;
+  color: #414a4c;
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .case-dialog .form-actions {
