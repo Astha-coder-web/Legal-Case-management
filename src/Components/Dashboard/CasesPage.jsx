@@ -24,6 +24,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
       item.case_number,
       item.client_name,
       item.case_type,
+      item.case_type_other,
       item.court_name,
       item.status,
       item.notes,
@@ -120,7 +121,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
               <p className="case-client"><span aria-hidden="true">♧</span> {item.client_name}</p>
               <div className="case-meta">
                 {item.profile_name && <span>{item.profile_name}</span>}
-                <span>{item.case_type || 'Other'}</span>
+                <span>{item.case_type_other || item.case_type || 'Other'}</span>
                 <span>{item.status || 'Active'}</span>
                 {item.court_name && <span>{item.court_name}</span>}
               </div>

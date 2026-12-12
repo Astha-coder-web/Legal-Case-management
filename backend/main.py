@@ -171,6 +171,7 @@ class CaseCreate(RequestModel):
         default="other",
         pattern=r"^(criminal|civil|family|corporate|property|labor|consumer|other)$",
     )
+    case_type_other: str = Field(default="", max_length=100)
     court_name: str = Field(default="", max_length=160)
     status: str = Field(default="active", pattern=r"^(active|pending|closed)$")
     hearing_at: datetime
@@ -769,6 +770,7 @@ async def create_case_record(
         "client_name": body.client_name,
         "case_number": body.case_number,
         "case_type": body.case_type,
+        "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
         "court_name": body.court_name,
         "status": body.status,
         "hearing_at": body.hearing_at,
@@ -803,6 +805,7 @@ async def create_case_record(
                 "client_name": body.client_name,
                 "case_number": body.case_number,
                 "case_type": body.case_type,
+                "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
                 "court_name": body.court_name,
                 "case_status": body.status,
                 "hearing_at": body.hearing_at,
@@ -1560,6 +1563,7 @@ async def update_case(
         "client_name": body.client_name,
         "case_number": body.case_number,
         "case_type": body.case_type,
+        "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
         "court_name": body.court_name,
         "status": body.status,
         "hearing_at": body.hearing_at,

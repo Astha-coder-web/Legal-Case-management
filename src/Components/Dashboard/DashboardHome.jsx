@@ -294,7 +294,7 @@ export default function DashboardHome({
               {selectedCase.profile_name && <div><dt>Profile</dt><dd>{selectedCase.profile_name}</dd></div>}
               {selectedCase.case_number && <div><dt>Case number</dt><dd>{selectedCase.case_number}</dd></div>}
               <div><dt>Client</dt><dd>{selectedCase.client_name}</dd></div>
-              <div><dt>Case type</dt><dd style={{ textTransform: 'capitalize' }}>{selectedCase.case_type || 'Other'}</dd></div>
+              <div><dt>Case type</dt><dd style={{ textTransform: 'capitalize' }}>{selectedCase.case_type_other || selectedCase.case_type || 'Other'}</dd></div>
               <div><dt>Status</dt><dd style={{ textTransform: 'capitalize' }}>{statusLabel(selectedCase, utcISOToLocalDateKey(selectedCase.hearing_at), today)}</dd></div>
               {selectedCase.court_name && <div><dt>Court</dt><dd>{selectedCase.court_name}</dd></div>}
               <div>

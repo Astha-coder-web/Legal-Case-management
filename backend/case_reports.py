@@ -262,7 +262,7 @@ async def _build_report(
             if not _matches_text(case.get("court_name"), court):
                 continue
             if search and not any(_matches_text(case.get(field), search) for field in (
-                "case_name", "case_number", "client_name", "case_type", "court_name", "status", "notes",
+                "case_name", "case_number", "client_name", "case_type", "case_type_other", "court_name", "status", "notes",
             )):
                 continue
 
@@ -301,6 +301,7 @@ async def _build_report(
             "case_number": case.get("case_number", ""),
             "client_name": case.get("client_name", ""),
             "case_type": case.get("case_type", "other"),
+            "case_type_other": case.get("case_type_other", ""),
             "court_name": case.get("court_name", ""),
             "status": case.get("status", "active"),
             "hearing_at": hearing_at.isoformat(),
@@ -520,7 +521,7 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
         fields = [
             f"Client: {case['client_name']}",
             f"Profile: {case['profile_name']}",
-            f"Case type: {case['case_type']}",
+            f"Case type: {case.get('case_type_other') or case['case_type']}",
             f"Status: {case['status']}",
             f"Court: {case['court_name'] or 'Not specified'}",
             f"Hearing date and time: {case['local_hearing_date']} at {case['local_hearing_time']} {case['hearing_timezone']}",

@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react'
 import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
 
+const CASE_TYPES = ['criminal', 'civil', 'family', 'corporate', 'property', 'labor', 'consumer', 'other']
+
 export default function CreateCasePage({ clients, members = [], canManageAccess = false, onSave, onCancel, busy, caseItem }) {
   const isEditing = Boolean(caseItem)
   const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
+  const [caseType, setCaseType] = useState(CASE_TYPES.includes(caseItem?.case_type) ? caseItem.case_type : 'other')
+  const [otherCaseType, setOtherCaseType] = useState(caseItem?.case_type_other || (caseItem?.case_type && !CASE_TYPES.includes(caseItem.case_type) ? caseItem.case_type : ''))
   const [creationIdempotencyKey] = useState(() => (
     window.crypto?.randomUUID?.()
     || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
@@ -22,6 +26,8 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
   // client toggle and per-case permissions so the form reflects the stored case.
   useEffect(() => {
     setUseCustomClient(Boolean(caseItem?.client_name && !hasSavedClient))
+    setCaseType(CASE_TYPES.includes(caseItem?.case_type) ? caseItem.case_type : 'other')
+    setOtherCaseType(caseItem?.case_type_other || (caseItem?.case_type && !CASE_TYPES.includes(caseItem.case_type) ? caseItem.case_type : ''))
     setTeamAccess({ ...(caseItem?.team_access || {}) })
     setClientAccess({ ...(caseItem?.client_access || {}) })
     setPaymentAccess({ ...(caseItem?.payment_access || {}) })
@@ -51,7 +57,8 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
                           ? form.get('client-name').trim()
                           : clientChoice,
       case_number:      form.get('case-number').trim(),
-      case_type:        form.get('case-type'),
+      case_type:        caseType,
+      case_type_other:  caseType === 'other' ? form.get('case-type-other').trim() : '',
       court_name:       form.get('court-name').trim(),
       status:           form.get('status'),
       hearing_at:       hearingAtISO,
@@ -111,7 +118,7 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
           {/* Case type */}
           <label className="workspace-field">
             <span>Case type</span>
-            <select defaultValue={caseItem?.case_type || 'other'} name="case-type" required>
+            <select name="case-type" onChange={(event) => setCaseType(event.target.value)} required value={caseType}>
               <option value="criminal">Criminal</option>
               <option value="civil">Civil</option>
               <option value="family">Family</option>
@@ -123,6 +130,20 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
             </select>
           </label>
         </div>
+        {caseType === 'other' && (
+          <label className="workspace-field">
+            <span>Other case type</span>
+            <input
+              autoComplete="off"
+              maxLength={100}
+              name="case-type-other"
+              onChange={(event) => setOtherCaseType(event.target.value)}
+              placeholder="Enter the case type"
+              required
+              value={otherCaseType}
+            />
+          </label>
+        )}
 
         {/* Client name */}
         <label className="workspace-field">
