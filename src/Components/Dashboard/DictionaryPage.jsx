@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { authRequest } from '../../Auth/authApi.js'
+import DictionaryEnglishEntry from './DictionaryEnglishEntry.jsx'
+import { normalizeEnglishEntry } from './dictionaryUtils.js'
 
 const dictionaryTabs = [
   ['english', 'General English'],
@@ -184,7 +186,7 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
     setCopied(false)
     try {
       const response = await authRequest(`/api/dictionary/english/${encodeURIComponent(searchWord)}`)
-      setEnglishEntry(response)
+      setEnglishEntry(normalizeEnglishEntry(response, searchWord))
     } catch (requestError) {
       setEnglishError(requestError.message)
     } finally {
@@ -196,12 +198,12 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
     setLegalError('')
     setNotice('')
     try {
-      const [detail, related] = await Promise.all([
-        authRequest(`/api/dictionary/legal/${encodeURIComponent(term.slug)}`),
-        authRequest(`/api/dictionary/legal/related/${encodeURIComponent(term.slug)}`),
-      ])
+      const detail = await authRequest(`/api/dictionary/legal/${encodeURIComponent(term.slug)}`)
       setSelectedTerm(detail)
-      setRelatedTerms(related.items || [])
+      setRelatedTerms([])
+      authRequest(`/api/dictionary/legal/related/${encodeURIComponent(term.slug)}`)
+        .then((related) => setRelatedTerms(related.items || []))
+        .catch(() => {})
     } catch (requestError) {
       setLegalError(requestError.message)
     }
@@ -265,13 +267,7 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
         {englishError && <p className="workspace-alert workspace-error" role="alert">{englishError}</p>}
         {englishLoading && <div className="content-card knowledge-state" role="status">Looking up “{word.trim()}”…</div>}
         {!englishEntry && !englishLoading && !englishError && <div className="content-card dictionary-empty-hint"><strong>Search one word to begin.</strong><span>Try a word such as “appeal” or “justice”.</span></div>}
-        {englishEntry && <article className="content-card dictionary-word-card">
-          <header className="dictionary-word-heading"><div><span className="eyebrow">ENGLISH ENTRY</span><h3>{englishEntry.word}</h3>{englishEntry.phonetic && <span className="dictionary-phonetic">{englishEntry.phonetic}</span>}</div><button className="secondary-button" onClick={() => copyDefinition(englishEntry.meanings.flatMap((meaning) => meaning.definitions.map((item) => item.definition)).join('\n'))} type="button">{copied ? 'Copied' : 'Copy definitions'}</button></header>
-          {englishEntry.phonetics?.some((item) => item.audio) && <div className="dictionary-audio-list">{englishEntry.phonetics.filter((item) => item.audio).map((item, index) => <div key={`${item.audio}-${index}`}>{item.text && <span>{item.text}</span>}<audio aria-label={`Pronunciation ${index + 1}`} controls preload="none" src={item.audio} /></div>)}</div>}
-          {englishEntry.origin && <p className="dictionary-origin"><strong>Origin</strong> {englishEntry.origin}</p>}
-          <div className="dictionary-meanings">{englishEntry.meanings.map((meaning, index) => <section className="dictionary-meaning" key={`${meaning.part_of_speech}-${index}`}><span className="knowledge-badge">{meaning.part_of_speech || 'Meaning'}</span><ol>{meaning.definitions.map((definition, definitionIndex) => <li key={`${definition.definition}-${definitionIndex}`}><p>{definition.definition}</p>{definition.example && <blockquote>{definition.example}</blockquote>}{(definition.synonyms.length > 0 || definition.antonyms.length > 0) && <div className="dictionary-word-relations">{definition.synonyms.length > 0 && <span><strong>Synonyms:</strong> {definition.synonyms.join(', ')}</span>}{definition.antonyms.length > 0 && <span><strong>Antonyms:</strong> {definition.antonyms.join(', ')}</span>}</div>}</li>)}</ol></section>)}</div>
-          <p className="dictionary-attribution">Source: <a href={englishEntry.source.url} rel="noreferrer" target="_blank">{englishEntry.source.name}</a> · <a href={englishEntry.source.entry_url} rel="noreferrer" target="_blank">View source entry</a>{englishEntry.cached && <span> · Cached for up to 7 days</span>}</p>
-        </article>}
+        {englishEntry && <DictionaryEnglishEntry copied={copied} entry={englishEntry} onCopy={copyDefinition} />}
       </div>}
 
       {tab === 'legal' && <div className="dictionary-workspace">

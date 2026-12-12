@@ -13,8 +13,8 @@ const featureDetails = {
   },
   legal_dictionary: {
     name: 'Legal Dictionary',
-    required: 'Go or Pro',
-    description: 'Look up legal terms and definitions with a Go or Pro case quota.',
+    required: 'All plans',
+    description: 'Dictionary access is included with every LegalSmart plan.',
   },
   legal_knowledge_hub: {
     name: 'Legal Knowledge Hub',

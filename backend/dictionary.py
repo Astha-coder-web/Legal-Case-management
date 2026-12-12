@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
@@ -15,10 +17,14 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
 from backend.knowledge_hub import _consume_provider_quota
+from backend.pdf_translator import _service_config as _translation_service_config
 
 logger = logging.getLogger(__name__)
 ENGLISH_DICTIONARY_API = "https://api.dictionaryapi.dev/api/v2/entries/en"
+ENGLISH_WIKTIONARY_API = "https://en.wiktionary.org/api/rest_v1/page/definition"
 ENGLISH_DICTIONARY_TTL = timedelta(days=7)
+MAX_DICTIONARY_TRANSLATION_CHARS = 15000
+DICTIONARY_LANGUAGE_CACHE_SECONDS = 3600
 LEGAL_DICTIONARY_CATEGORIES = (
     "criminal law", "constitutional law", "civil law", "family law", "property law",
     "contract law", "corporate law", "cyber law", "evidence law", "court procedures",
@@ -26,6 +32,7 @@ LEGAL_DICTIONARY_CATEGORIES = (
 )
 _word_locks: dict[str, asyncio.Lock] = {}
 _word_locks_guard = asyncio.Lock()
+_dictionary_language_cache: tuple[float, str, list[dict[str, str]]] | None = None
 
 
 class LegalSource(BaseModel):
@@ -50,6 +57,20 @@ class LegalSource(BaseModel):
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError("Source links must use HTTPS and must not contain credentials")
         return value
+
+
+class EnglishDefinitionTranslationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_language: str = Field(min_length=2, max_length=8)
+
+    @field_validator("target_language")
+    @classmethod
+    def require_supported_language(cls, value: str) -> str:
+        normalized = value.strip().casefold()
+        if not re.fullmatch(r"[a-z-]{2,8}", normalized):
+            raise ValueError("Choose a valid language code.")
+        return normalized
 
 
 class LegalTermRequest(BaseModel):
@@ -113,6 +134,74 @@ class LegalTermRequest(BaseModel):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def _supported_dictionary_languages() -> list[dict[str, str]]:
+    global _dictionary_language_cache
+    try:
+        service_url, _, api_key = _translation_service_config()
+    except HTTPException:
+        raise HTTPException(status_code=503, detail="Dictionary translation is not configured on this server.") from None
+
+    if (
+        _dictionary_language_cache
+        and _dictionary_language_cache[0] > time.monotonic()
+        and _dictionary_language_cache[1] == service_url
+    ):
+        return [dict(language) for language in _dictionary_language_cache[2]]
+
+    params = {"api_key": api_key} if api_key else None
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), follow_redirects=False) as client:
+            response = await client.get(f"{service_url}/languages", params=params)
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="Timed out while checking dictionary translation languages.") from None
+    except httpx.HTTPError as error:
+        logger.warning("Dictionary translation language request failed (%s)", type(error).__name__)
+        raise HTTPException(status_code=502, detail="Could not reach the dictionary translation service.") from None
+
+    if response.status_code in {401, 403}:
+        raise HTTPException(status_code=503, detail="The dictionary translation service rejected its configured API key.")
+    if response.status_code != 200:
+        logger.warning("Dictionary translation language endpoint returned HTTP %s", response.status_code)
+        raise HTTPException(status_code=502, detail="The dictionary translation service could not list its languages.")
+    if len(response.content) > 1024 * 1024:
+        raise HTTPException(status_code=502, detail="The dictionary translation service returned an oversized language list.")
+    try:
+        payload = response.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail="The dictionary translation service returned unreadable languages.") from None
+    if not isinstance(payload, list):
+        raise HTTPException(status_code=502, detail="The dictionary translation service returned an unexpected language list.")
+
+    language_map = {
+        item["code"].casefold(): item
+        for item in payload
+        if isinstance(item, dict) and isinstance(item.get("code"), str)
+    }
+    english = language_map.get("en")
+    english_targets = english.get("targets", []) if english else []
+    if not isinstance(english_targets, list):
+        english_targets = []
+    target_codes = {str(code).casefold() for code in english_targets}
+    languages = [
+        {
+            "language": code,
+            "name": language.get("name") if isinstance(language.get("name"), str) else code,
+        }
+        for code, language in language_map.items()
+        if code in target_codes and code != "en"
+    ]
+    languages.sort(key=lambda item: item["name"].casefold())
+    if not languages:
+        raise HTTPException(status_code=503, detail="No English-to-other-language models are installed for dictionary translation.")
+
+    _dictionary_language_cache = (
+        time.monotonic() + DICTIONARY_LANGUAGE_CACHE_SECONDS,
+        service_url,
+        languages,
+    )
+    return [dict(language) for language in languages]
 
 
 def _slugify(value: str) -> str:
@@ -250,6 +339,92 @@ def _normalise_api_payload(payload: Any, word: str) -> dict[str, Any]:
     }
 
 
+class _DefinitionTextParser(HTMLParser):
+    _BLOCK_TAGS = {"br", "dd", "div", "li", "ol", "p", "section", "ul"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, _attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._BLOCK_TAGS:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._BLOCK_TAGS:
+            self.parts.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def _plain_definition(value: str) -> str:
+    parser = _DefinitionTextParser()
+    parser.feed(value)
+    parser.close()
+    return re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
+
+
+def _normalise_wiktionary_payload(payload: Any, word: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=502, detail="Wiktionary returned an unexpected response.")
+
+    meanings: list[dict[str, Any]] = []
+    english_entries = payload.get("en")
+    if isinstance(english_entries, list):
+        for meaning in english_entries:
+            if not isinstance(meaning, dict):
+                continue
+            definitions = meaning.get("definitions")
+            if not isinstance(definitions, list):
+                continue
+            parsed_definitions = []
+            for definition in definitions:
+                if not isinstance(definition, dict):
+                    continue
+                raw_text = definition.get("definition")
+                if not isinstance(raw_text, str):
+                    continue
+                text = _plain_definition(raw_text)
+                if not text:
+                    continue
+                parsed_definitions.append({
+                    "definition": text,
+                    "example": "",
+                    "synonyms": [],
+                    "antonyms": [],
+                })
+            if parsed_definitions:
+                part_of_speech = meaning.get("partOfSpeech")
+                meanings.append({
+                    "part_of_speech": part_of_speech.strip().casefold() if isinstance(part_of_speech, str) else "",
+                    "definitions": parsed_definitions,
+                    "synonyms": [],
+                    "antonyms": [],
+                })
+
+    if not meanings:
+        raise HTTPException(status_code=404, detail="No English dictionary entry was found for that word.")
+
+    encoded_word = quote(word, safe="-")
+    return {
+        "word": word,
+        "phonetic": "",
+        "phonetics": [],
+        "origin": "",
+        "meanings": meanings,
+        "source": {
+            "name": "Wiktionary",
+            "url": "https://en.wiktionary.org/",
+            "entry_url": f"https://en.wiktionary.org/wiki/{encoded_word}",
+            "license": {
+                "name": "CC BY-SA 4.0",
+                "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+            },
+        },
+    }
+
+
 def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
@@ -335,25 +510,105 @@ def create_dictionary_router(
                 global_limit=180,
                 limit_message="Dictionary search limit reached. Try again shortly.",
             )
+            providers = (
+                (
+                    "Free Dictionary API",
+                    f"{ENGLISH_DICTIONARY_API}/{quote(normalized, safe='-')}",
+                    _normalise_api_payload,
+                ),
+                (
+                    "Wiktionary",
+                    f"{ENGLISH_WIKTIONARY_API}/{quote(normalized, safe='-')}",
+                    _normalise_wiktionary_payload,
+                ),
+            )
+            provider_errors: list[HTTPException] = []
+            entry = None
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
-                    response = await client.get(f"{ENGLISH_DICTIONARY_API}/{quote(normalized, safe='-')}", headers={"Accept": "application/json"})
+                # Two sequential provider attempts must fit inside authRequest's 15-second timeout.
+                async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=2.0)) as client:
+                    for provider_name, url, normalise in providers:
+                        try:
+                            response = await client.get(url, headers={
+                                "Accept": "application/json",
+                                "User-Agent": "LegalSmart/1.0 (English dictionary lookup)",
+                            })
+                        except httpx.TimeoutException:
+                            provider_errors.append(HTTPException(
+                                status_code=504,
+                                detail="The dictionary service took too long to respond. Try again.",
+                            ))
+                            continue
+                        except httpx.HTTPError as error:
+                            logger.warning(
+                                "English dictionary provider request failed provider=%s exception_type=%s",
+                                provider_name,
+                                type(error).__name__,
+                            )
+                            provider_errors.append(HTTPException(
+                                status_code=502,
+                                detail="The dictionary service could not be reached. Try again shortly.",
+                            ))
+                            continue
+
+                        if response.status_code == 404:
+                            provider_errors.append(HTTPException(
+                                status_code=404,
+                                detail="No English dictionary entry was found for that word.",
+                            ))
+                            continue
+                        if response.status_code in {429, 503}:
+                            provider_errors.append(HTTPException(
+                                status_code=503,
+                                detail="The dictionary service is busy. Try again shortly.",
+                            ))
+                            continue
+                        if response.status_code >= 400:
+                            logger.warning(
+                                "English dictionary provider returned HTTP %s provider=%s",
+                                response.status_code,
+                                provider_name,
+                            )
+                            provider_errors.append(HTTPException(
+                                status_code=502,
+                                detail="The dictionary service could not complete the request.",
+                            ))
+                            continue
+                        try:
+                            entry = normalise(response.json(), normalized)
+                            break
+                        except HTTPException as error:
+                            provider_errors.append(error)
+                        except ValueError:
+                            provider_errors.append(HTTPException(
+                                status_code=502,
+                                detail="The dictionary service returned unreadable data.",
+                            ))
             except httpx.TimeoutException:
-                raise HTTPException(status_code=504, detail="The dictionary service took too long to respond. Try again.") from None
+                provider_errors.append(HTTPException(
+                    status_code=504,
+                    detail="The dictionary service took too long to respond. Try again.",
+                ))
             except httpx.HTTPError as error:
-                logger.warning("English dictionary upstream request failed exception_type=%s", type(error).__name__)
-                raise HTTPException(status_code=502, detail="The dictionary service could not be reached. Try again shortly.") from None
-            if response.status_code == 404:
-                raise HTTPException(status_code=404, detail="No English dictionary entry was found for that word.")
-            if response.status_code == 429:
-                raise HTTPException(status_code=503, detail="The dictionary service is busy. Try again shortly.")
-            if response.status_code >= 400:
-                logger.warning("English dictionary upstream returned HTTP %s", response.status_code)
-                raise HTTPException(status_code=502, detail="The dictionary service could not complete the request.")
-            try:
-                entry = _normalise_api_payload(response.json(), normalized)
-            except ValueError:
-                raise HTTPException(status_code=502, detail="The dictionary service returned unreadable data.") from None
+                logger.warning("English dictionary client failed exception_type=%s", type(error).__name__)
+                provider_errors.append(HTTPException(
+                    status_code=502,
+                    detail="The dictionary service could not be reached. Try again shortly.",
+                ))
+
+            if entry is None:
+                if provider_errors and all(error.status_code == 404 for error in provider_errors):
+                    raise provider_errors[-1]
+                if any(error.status_code == 503 for error in provider_errors):
+                    raise next(error for error in provider_errors if error.status_code == 503)
+                if any(error.status_code == 504 for error in provider_errors):
+                    raise next(error for error in provider_errors if error.status_code == 504)
+                if any(error.status_code == 502 for error in provider_errors):
+                    raise next(error for error in provider_errors if error.status_code == 502)
+                if provider_errors:
+                    raise provider_errors[-1]
+                raise HTTPException(status_code=502, detail="The dictionary service returned no usable definitions.")
+
             now = _now()
             try:
                 await database.dictionary_cache.update_one(
@@ -373,6 +628,165 @@ def create_dictionary_router(
                     return winner
                 raise
             return {**entry, "cached": False}
+
+    @router.get("/api/dictionary/english/translations/languages")
+    async def dictionary_translation_languages(
+        user: dict[str, Any] = user_dependency,
+    ) -> dict[str, list[dict[str, str]]]:
+        return {"languages": await _supported_dictionary_languages()}
+
+    @router.post("/api/dictionary/english/{word}/translation")
+    async def translate_english_entry(
+        word: str,
+        body: EnglishDefinitionTranslationRequest,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        normalized = unicodedata.normalize("NFC", word.strip()).casefold()
+        if (
+            len(normalized) > 80
+            or not normalized
+            or not normalized[0].isalpha()
+            or not all(character.isalpha() or character in "'-â€™" for character in normalized)
+        ):
+            raise HTTPException(status_code=422, detail="Search for one English word using letters, apostrophes, or hyphens.")
+
+        languages = await _supported_dictionary_languages()
+        language_names = {language["language"]: language["name"] for language in languages}
+        if body.target_language not in language_names:
+            raise HTTPException(status_code=422, detail="That language is not currently supported by the dictionary translation service.")
+
+        cached = await database.dictionary_cache.find_one({
+            "normalized_word": normalized,
+            "expires_at": {"$gt": _now()},
+        })
+        if not cached or not isinstance(cached.get("entry"), dict):
+            raise HTTPException(status_code=404, detail="Search for this word before requesting a translation.")
+
+        source_meanings = cached["entry"].get("meanings")
+        if not isinstance(source_meanings, list) or not source_meanings:
+            raise HTTPException(status_code=404, detail="No definitions are available to translate for this word.")
+
+        source_texts: list[str] = []
+        layout: list[dict[str, Any]] = []
+
+        def add_text(value: Any) -> int | None:
+            if not isinstance(value, str) or not value.strip():
+                return None
+            source_texts.append(value.strip())
+            return len(source_texts) - 1
+
+        for meaning in source_meanings:
+            if not isinstance(meaning, dict):
+                continue
+            part_of_speech_index = add_text(meaning.get("part_of_speech"))
+            translated_definitions = []
+            for definition in meaning.get("definitions", []):
+                if not isinstance(definition, dict):
+                    continue
+                definition_index = add_text(definition.get("definition"))
+                if definition_index is None:
+                    continue
+                example_index = add_text(definition.get("example"))
+                synonym_indexes = [index for value in definition.get("synonyms", []) if (index := add_text(value)) is not None]
+                antonym_indexes = [index for value in definition.get("antonyms", []) if (index := add_text(value)) is not None]
+                translated_definitions.append({
+                    "definition": definition_index,
+                    "example": example_index,
+                    "synonyms": synonym_indexes,
+                    "antonyms": antonym_indexes,
+                })
+            if translated_definitions:
+                layout.append({
+                    "part_of_speech": part_of_speech_index,
+                    "definitions": translated_definitions,
+                })
+
+        if not source_texts:
+            raise HTTPException(status_code=404, detail="No definitions are available to translate for this word.")
+        if len(source_texts) > 128 or sum(len(text) for text in source_texts) > MAX_DICTIONARY_TRANSLATION_CHARS:
+            raise HTTPException(status_code=413, detail="This entry is too long to translate in one request.")
+
+        try:
+            service_url, _, api_key = _translation_service_config()
+        except HTTPException:
+            raise HTTPException(status_code=503, detail="Dictionary translation is not configured on this server.") from None
+
+        await _consume_provider_quota(
+            database,
+            user,
+            "dictionary-translation",
+            limit=10,
+            global_limit=100,
+            limit_message="Dictionary translation limit reached. Try again shortly.",
+        )
+        request_data: dict[str, Any] = {
+            "q": source_texts,
+            "source": "en",
+            "target": body.target_language,
+            "format": "text",
+        }
+        if api_key:
+            request_data["api_key"] = api_key
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=3.0), follow_redirects=False) as client:
+                response = await client.post(
+                    f"{service_url}/translate",
+                    json=request_data,
+                )
+        except httpx.TimeoutException:
+            raise HTTPException(status_code=504, detail="The dictionary translation took too long. Try again.") from None
+        except httpx.HTTPError as error:
+            logger.warning("Dictionary translation request failed (%s)", type(error).__name__)
+            raise HTTPException(status_code=502, detail="Could not reach the dictionary translation service.") from None
+
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail="The dictionary translation service is busy. Try again shortly.")
+        if response.status_code in {401, 403, 404}:
+            raise HTTPException(status_code=503, detail="The selected language model is not available in the translation service.")
+        if response.status_code == 400:
+            raise HTTPException(status_code=422, detail="The translation service does not support this language pair.")
+        if response.status_code >= 400:
+            logger.warning("Dictionary translation service returned HTTP %s", response.status_code)
+            raise HTTPException(status_code=502, detail="The dictionary translation service could not complete the request.")
+        if len(response.content) > 1024 * 1024:
+            raise HTTPException(status_code=502, detail="The dictionary translation service returned an oversized result.")
+        try:
+            payload = response.json()
+            translated_texts = payload.get("translatedText") if isinstance(payload, dict) else None
+            if (
+                not isinstance(translated_texts, list)
+                or len(translated_texts) != len(source_texts)
+                or any(not isinstance(text, str) or not text.strip() for text in translated_texts)
+            ):
+                raise ValueError("unexpected translation response")
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=502, detail="The translation service returned an unreadable result.") from None
+
+        translated_meanings = []
+        for meaning in layout:
+            translated_definitions = []
+            for definition in meaning["definitions"]:
+                translated_definitions.append({
+                    "definition": translated_texts[definition["definition"]],
+                    "example": translated_texts[definition["example"]] if definition["example"] is not None else "",
+                    "synonyms": [translated_texts[index] for index in definition["synonyms"]],
+                    "antonyms": [translated_texts[index] for index in definition["antonyms"]],
+                })
+            part_of_speech_index = meaning["part_of_speech"]
+            translated_meanings.append({
+                "part_of_speech": translated_texts[part_of_speech_index] if part_of_speech_index is not None else "",
+                "definitions": translated_definitions,
+            })
+
+        return {
+            "word": normalized,
+            "target_language": body.target_language,
+            "language_name": language_names[body.target_language],
+            "meanings": translated_meanings,
+            "note": "Machine translation is approximate. Review important meanings against the English original.",
+            "provider": "LibreTranslate",
+        }
 
     @router.get("/api/dictionary/legal/search")
     async def search_legal_terms(

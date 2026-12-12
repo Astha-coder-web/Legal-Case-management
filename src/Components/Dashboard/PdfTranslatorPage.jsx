@@ -20,7 +20,6 @@ export default function PdfTranslatorPage() {
   const [languages, setLanguages] = useState(initialLanguages)
   const [languagesReady, setLanguagesReady] = useState(false)
   const [languageError, setLanguageError] = useState('')
-  const [languageRetry, setLanguageRetry] = useState(0)
   const [file, setFile] = useState(null)
   const [sourceLanguage, setSourceLanguage] = useState('auto')
   const [targetLanguage, setTargetLanguage] = useState('hi')
@@ -61,7 +60,7 @@ export default function PdfTranslatorPage() {
     }
     loadLanguages()
     return () => { active = false }
-  }, [languageRetry])
+  }, [])
 
   useEffect(() => {
     if (!job?.job_id) return undefined
@@ -78,10 +77,7 @@ export default function PdfTranslatorPage() {
         const finished = result.status === 'failed' || result.status === 'completed'
         if (!finished) timer = window.setTimeout(refreshStatus, 1200)
       } catch (requestError) {
-        if (active) {
-          setJobError(requestError.message)
-          timer = window.setTimeout(refreshStatus, 2500)
-        }
+        if (active) setJobError(requestError.message)
       }
     }
 
@@ -231,7 +227,6 @@ export default function PdfTranslatorPage() {
         {languageError && (
           <div className="pdf-inline-error" role="alert">
             <span>{languageError}</span>
-            <button className="secondary-button" onClick={() => { setLanguagesReady(false); setLanguageRetry((count) => count + 1) }} type="button">Retry</button>
           </div>
         )}
         {jobError && <p className="pdf-inline-error" role="alert">{jobError}</p>}
@@ -242,7 +237,7 @@ export default function PdfTranslatorPage() {
         <div className="pdf-submit-row">
           <p>Uploaded files are handled as temporary request files; results stay in server memory and expire after one hour. Refreshing this page clears your reader session.</p>
           <button className="compact-button" disabled={!fileValid || !consent || !languagesReady || submitting || processing} onClick={submitTranslation} type="button">
-            {submitting ? 'Uploading…' : processing ? 'Translating…' : job?.status === 'failed' ? 'Retry translation' : 'Translate PDF'}
+            {submitting ? 'Uploading…' : processing ? 'Translating…' : 'Translate PDF'}
           </button>
         </div>
       </section>

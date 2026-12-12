@@ -5,7 +5,7 @@ const navigation = [
   { id: 'payments', label: 'Payments & billing', icon: '$', feature: 'payment_management' },
   { id: 'plans', label: 'Plans & pricing', icon: '◇' },
   { id: 'clients', label: 'All clients', icon: '♧' },
-  { id: 'dictionary', label: 'Dictionary', icon: 'Aa', feature: 'legal_dictionary' },
+  { id: 'dictionary', label: 'Dictionary', icon: 'Aa' },
   { id: 'knowledge', label: 'Legal knowledge hub', icon: 'Aa', feature: 'legal_knowledge_hub' },
   { id: 'translate-pdf', label: 'Translate legal documents', icon: '文' },
   { id: 'legal-review', label: 'Legal data review', icon: '§', adminOnly: true },

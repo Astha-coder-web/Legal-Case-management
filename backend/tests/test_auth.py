@@ -31,6 +31,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from backend.main import (
     MONGODB_REMINDERS_DATABASE,
+    app,
     fire_due_reminders,
     handle_mongodb_error,
     local_hearing_details,
@@ -242,7 +243,10 @@ def api():
 
     app.router.lifespan_context = test_lifespan
     try:
-        with TestClient(app) as client:
+        with TestClient(
+            app,
+            headers={"Origin": "http://localhost:5173"},
+        ) as client:
             database.reminders_database = reminders_database
             database.attachments_bucket = attachments_bucket
             yield client, database

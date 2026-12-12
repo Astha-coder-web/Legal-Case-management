@@ -134,7 +134,7 @@ export async function authRequest(path, options = {}) {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...options,
       credentials: 'include',
-      signal: options.signal || (!isFormData && AbortSignal.timeout(15000)),
+      signal: options.signal || (isFormData ? undefined : AbortSignal.timeout(15000)),
       headers: {
         ...(!isFormData && { 'Content-Type': 'application/json' }),
         ...getProfileHeaders(),
@@ -142,13 +142,15 @@ export async function authRequest(path, options = {}) {
       },
     })
   } catch (requestError) {
+    const requestPath = path.split(/[?#]/, 1)[0]
+    const apiName = requestPath.startsWith('/api/auth/') ? 'authentication API' : 'LegalSmart API'
     if (requestError.name === 'TimeoutError' || requestError.name === 'AbortError') {
       throw new Error(
-        'The authentication API did not respond. Start FastAPI and make sure MongoDB is available.',
+        `The ${apiName} did not respond. Start FastAPI and check MongoDB connectivity.`,
       )
     }
     throw new Error(
-      'Cannot reach the authentication API. Start FastAPI and check the Vite API proxy.',
+      `Cannot reach the ${apiName}. Start FastAPI and check the Vite API proxy.`,
     )
   }
 
@@ -185,7 +187,10 @@ export async function authRequest(path, options = {}) {
   return result ?? {}
 }
 
-export async function authBlobRequest(path) {
+export async function authBlobRequest(
+  path,
+  failureMessage = 'The translated PDF could not be downloaded. Try again.',
+) {
   let response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -209,7 +214,7 @@ export async function authBlobRequest(path) {
     throw new Error(
       typeof result.detail === 'string' && result.detail
         ? result.detail
-        : 'The translated PDF could not be downloaded. Try again.',
+        : failureMessage,
     )
   }
   return response.blob()

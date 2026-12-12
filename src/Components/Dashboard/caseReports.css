@@ -1,0 +1,343 @@
+.case-reports {
+  margin-top: 26px;
+  padding: clamp(18px, 3vw, 30px);
+}
+
+.case-reports-heading,
+.case-report-range,
+.case-report-item-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.case-reports-heading h3 {
+  margin: 8px 0 4px;
+  font-family: var(--serif);
+  font-size: 25px;
+  font-weight: 400;
+}
+
+.case-reports-heading p,
+.case-report-range p {
+  margin: 0;
+  color: var(--workspace-muted);
+  font-size: 13px;
+}
+
+.case-report-download {
+  flex: 0 0 auto;
+}
+
+.case-report-periods {
+  display: flex;
+  gap: 6px;
+  margin: 22px 0 16px;
+  padding: 4px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 8px;
+  width: fit-content;
+}
+
+.case-report-periods button,
+.case-report-date-control button {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.case-report-periods button {
+  padding: 8px 12px;
+  color: var(--workspace-muted);
+  font-size: 12px;
+}
+
+.case-report-periods button.is-active {
+  background: var(--workspace-ink);
+  color: var(--workspace-paper);
+}
+
+.case-report-toolbar,
+.case-report-filters {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+}
+
+.case-report-toolbar {
+  justify-content: space-between;
+}
+
+.case-report-filters {
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--workspace-line);
+}
+
+.case-report-date-control {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 6px;
+}
+
+.case-report-date-control button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--workspace-line);
+  font-size: 20px;
+}
+
+.case-report-date-control button:hover {
+  border-color: var(--workspace-gold);
+}
+
+.case-report-date-control input,
+.case-report-filter input,
+.case-report-filter select {
+  box-sizing: border-box;
+  min-height: 38px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 5px;
+  background: var(--workspace-paper);
+  color: var(--workspace-ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.case-report-date-control input {
+  width: auto;
+  min-width: 158px;
+}
+
+.case-report-filter {
+  display: grid;
+  min-width: 135px;
+  flex: 1 1 145px;
+  gap: 5px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+
+.case-report-toolbar > .case-report-filter {
+  min-width: 185px;
+  max-width: 280px;
+}
+
+.case-report-search {
+  flex-basis: 240px;
+}
+
+.case-report-result {
+  padding-top: 18px;
+}
+
+.case-report-range {
+  align-items: center;
+}
+
+.case-report-range h4 {
+  margin: 0 0 5px;
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 400;
+}
+
+.case-report-total {
+  display: grid;
+  justify-items: end;
+}
+
+.case-report-total strong {
+  color: var(--workspace-gold);
+  font-family: var(--serif);
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.case-report-total span,
+.case-report-stats,
+.case-report-group h5 span {
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+
+.case-report-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px 20px;
+  margin: 16px 0 20px;
+}
+
+.case-report-stats b {
+  color: var(--workspace-ink);
+  font-size: 13px;
+}
+
+.case-report-groups {
+  display: grid;
+  gap: 20px;
+}
+
+.case-report-group h5 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.case-report-group h5 span {
+  font-weight: 400;
+}
+
+.case-report-items {
+  display: grid;
+  gap: 8px;
+}
+
+.case-report-item {
+  display: grid;
+  width: 100%;
+  gap: 9px;
+  padding: 13px 14px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.case-report-item:hover {
+  border-color: var(--workspace-gold);
+  background: color-mix(in srgb, var(--workspace-gold) 7%, transparent);
+}
+
+.case-report-item-heading {
+  align-items: center;
+}
+
+.case-report-item-heading strong {
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.case-report-item-heading > span {
+  flex: 0 0 auto;
+  color: var(--workspace-gold);
+  font-size: 12px;
+}
+
+.case-report-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 14px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+
+.case-report-note {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.case-report-status {
+  text-transform: capitalize;
+}
+
+.case-report-empty,
+.case-report-loading {
+  padding: 22px 10px;
+  color: var(--workspace-muted);
+  text-align: center;
+}
+
+.case-report-empty strong {
+  color: var(--workspace-ink);
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.case-report-empty p {
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+:root[data-theme='dark'] .case-report-periods button.is-active {
+  background: #f5f0d7;
+  color: #111;
+}
+
+:root[data-theme='dark'] .case-report-filter input,
+:root[data-theme='dark'] .case-report-filter select,
+:root[data-theme='dark'] .case-report-date-control input {
+  border-color: #39331d;
+  background: #111;
+  color: #f5f0d7;
+}
+
+@media (max-width: 700px) {
+  .case-reports-heading {
+    flex-direction: column;
+  }
+
+  .case-report-download {
+    width: 100%;
+  }
+
+  .case-report-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .case-report-toolbar > .case-report-filter {
+    max-width: none;
+  }
+
+  .case-report-date-control {
+    justify-content: space-between;
+  }
+
+  .case-report-date-control label {
+    flex: 1;
+  }
+
+  .case-report-date-control input {
+    box-sizing: border-box;
+    width: 100%;
+  }
+
+  .case-report-periods {
+    width: 100%;
+  }
+
+  .case-report-periods button {
+    flex: 1;
+    padding-inline: 5px;
+  }
+
+  .case-report-item-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+}

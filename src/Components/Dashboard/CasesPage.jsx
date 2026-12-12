@@ -188,7 +188,13 @@ export default function CasesPage({ cases, clients = [], profiles = [], onCreate
                 {(profile.clients || []).length ? profile.clients.map((client) => (
                   <span className="profile-client-row" key={client.id}>
                     <span>{client.name}</span>
-                    <b className={`permission-badge ${client.permission === 'read_write' ? 'permission-write' : ''}`}>
+                    <b className={`permission-badge ${
+                      client.permission === 'read_write'
+                        ? 'permission-write'
+                        : client.permission === 'read_only'
+                          ? 'permission-read'
+                          : 'permission-none'
+                    }`}>
                       {client.permission === 'read_write'
                         ? 'Read + Write'
                         : client.permission === 'read_only'

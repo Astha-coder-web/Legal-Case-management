@@ -176,18 +176,19 @@ def test_free_case_allowance_counts_cases_from_every_profile_for_account():
     assert usage["free_cases_remaining"] == 0
 
 
-def test_feature_access_requires_active_paid_quota():
+def test_dictionary_is_available_without_paid_quota():
     free = {"plan": "free", "paid_features_active": False}
     go = {"plan": "go", "paid_features_active": True}
     exhausted_go = {"plan": "go", "paid_features_active": False}
 
     assert case_billing.feature_is_available("payment_management", free) is False
+    assert case_billing.feature_is_available("legal_dictionary", free) is True
     assert case_billing.feature_is_available("legal_dictionary", go) is True
     assert case_billing.feature_is_available("legal_knowledge_hub", go) is False
-    assert case_billing.feature_is_available("legal_dictionary", exhausted_go) is False
+    assert case_billing.feature_is_available("legal_dictionary", exhausted_go) is True
 
 
-def test_backend_feature_guard_returns_upgrade_details_for_free_user():
+def test_backend_feature_guard_allows_free_dictionary_access():
     user = {"_id": ObjectId()}
     database = SimpleNamespace(
         case_subscriptions=SimpleNamespace(find=lambda _query: MemoryCursor()),
@@ -203,12 +204,7 @@ def test_backend_feature_guard_returns_upgrade_details_for_free_user():
     async def check_access():
         await require_feature_access(database, user, "legal_dictionary")
 
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(check_access())
-
-    assert error.value.status_code == 402
-    assert error.value.detail["code"] == "PLAN_FEATURE_REQUIRED"
-    assert error.value.detail["upgrade_plans"] == ["go", "pro"]
+    asyncio.run(check_access())
 
 
 def test_captured_plan_payment_activates_once_and_does_not_reactivate_old_order():

@@ -26,8 +26,8 @@ function Pagination({ offset, total, loading, onChange }) {
   )
 }
 
-export default function KnowledgeHubPage() {
-  const [tab, setTab] = useState('laws')
+export default function KnowledgeHubPage({ featureAccess = {}, adminExempt = false, onUpgrade }) {
+  const [tab, setTab] = useState('overview')
   const [lessons, setLessons] = useState([])
   const [bookmarks, setBookmarks] = useState([])
   const [progress, setProgress] = useState([])
@@ -58,6 +58,39 @@ export default function KnowledgeHubPage() {
   const [historyOffset, setHistoryOffset] = useState(0)
   const [historyTotal, setHistoryTotal] = useState(0)
   const [detailLoading, setDetailLoading] = useState(false)
+  const hubAccess = adminExempt || Boolean(featureAccess?.legal_knowledge_hub)
+
+  const hubFeatures = [
+    {
+      id: 'laws',
+      feature: 'all_laws',
+      title: 'Indian laws',
+      description: 'Search Acts and regulations, provisions, amendments, and official sources.',
+    },
+    {
+      id: 'saved',
+      feature: 'legal_knowledge_hub',
+      title: 'Saved & progress',
+      description: 'Review saved words and track your legal learning progress.',
+    },
+    {
+      id: 'courts',
+      feature: 'live_court_board',
+      title: 'Live Court Boards',
+      description: 'Open official High Court and court service directories.',
+    },
+  ]
+
+  function openFeature(featureId, requiredFeature) {
+    const hasAccess = hubAccess || Boolean(featureAccess?.[requiredFeature])
+    if (!hasAccess) {
+      onUpgrade?.(requiredFeature)
+      return
+    }
+    setTab(featureId)
+    setError('')
+    setNotice('')
+  }
 
   useEffect(() => {
     if (tab !== 'laws' || lawSearched) return undefined
@@ -222,17 +255,39 @@ export default function KnowledgeHubPage() {
   return (
     <div className="workspace-page knowledge-page">
       <div className="page-heading">
-        <span className="eyebrow">{tab === 'courts' ? 'OFFICIAL COURT LINKS' : 'LOOK UP AND SAVE'}</span>
+        <span className="eyebrow">{tab === 'courts' ? 'OFFICIAL COURT LINKS' : tab === 'overview' ? 'RESEARCH AND REFERENCE' : 'LOOK UP AND SAVE'}</span>
         <h2>{tab === 'courts' ? 'Indian Court Directory' : <>Legal knowledge hub<span>.</span></>}</h2>
-        <p>{tab === 'courts' ? 'Search official High Court websites and court service links.' : 'Legal terms and Indian legislation with links to source material.'}</p>
+        <p>{tab === 'courts' ? 'Search official High Court websites and court service links.' : 'Explore legal research tools and learning resources.'}</p>
       </div>
       <div className="knowledge-tabs" role="tablist" aria-label="Knowledge Hub sections">
+        <button aria-selected={tab === 'overview'} className={tab === 'overview' ? 'is-active' : ''} onClick={() => setTab('overview')} role="tab" type="button">Overview</button>
         {tabs.map(([id, label]) => (
-          <button aria-selected={tab === id} className={tab === id ? 'is-active' : ''} key={id} onClick={() => { if (id === 'laws' && !lawSearched) setLawLoading(true); setTab(id); setError(''); setNotice('') }} role="tab" type="button">{label}</button>
+          <button aria-selected={tab === id} className={tab === id ? 'is-active' : ''} key={id} onClick={() => openFeature(id, id === 'courts' ? 'live_court_board' : id === 'laws' ? 'all_laws' : 'legal_knowledge_hub')} role="tab" type="button">{label}</button>
         ))}
       </div>
       {error && <p className="workspace-alert workspace-error" role="alert">{error}</p>}
       {notice && <p className="workspace-alert workspace-success" role="status">{notice}</p>}
+
+      {tab === 'overview' && (
+        <section className="knowledge-feature-grid" aria-label="Legal Knowledge Hub features">
+          {hubFeatures.map((feature) => {
+            const hasAccess = hubAccess || Boolean(featureAccess?.[feature.feature])
+            return (
+              <article className="content-card knowledge-feature-card" key={feature.id}>
+                <div className="knowledge-feature-heading">
+                  <span className="knowledge-badge">{feature.feature === 'live_court_board' ? 'Court services' : feature.feature === 'all_laws' ? 'Legislation' : 'Learning'}</span>
+                  {!hasAccess && <span className="knowledge-feature-lock" aria-label="Plan access required">Pro plan</span>}
+                </div>
+                <h3>{feature.title}</h3>
+                <p>{feature.description}</p>
+                <button className="secondary-button" onClick={() => openFeature(feature.id, feature.feature)} type="button">
+                  {hasAccess ? 'Open feature' : 'View plan details'}
+                </button>
+              </article>
+            )
+          })}
+        </section>
+      )}
 
       {tab === 'courts' && <IndianCourtDirectory />}
 

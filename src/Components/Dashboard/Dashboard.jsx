@@ -19,6 +19,7 @@ import SettingsPage from './SettingsPage.jsx'
 import { formatUserDate } from './formatUserDate.js'
 import Sidebar from './Sidebar.jsx'
 import ThemeToggle from '../ThemeToggle.jsx'
+import ProfileTeamDialog from './ProfileTeamDialog.jsx'
 import {
   getFirebaseWebConfigurationError,
   isWebPushSupported,
@@ -55,6 +56,8 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const location = useLocation()
   const [cases, setCases] = useState([])
   const [editingCase, setEditingCase] = useState(null)
+  const [editingReturnPath, setEditingReturnPath] = useState('')
+  const [reportReturnState, setReportReturnState] = useState(null)
   const [clients, setClients] = useState([])
   const [payments, setPayments] = useState([])
   const [invoices, setInvoices] = useState([])
@@ -65,6 +68,8 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [allProfileClients, setAllProfileClients] = useState([])
   const [profileOverview, setProfileOverview] = useState([])
   const [activeProfileId, setActiveProfileId] = useState('')
+  const [profileMembers, setProfileMembers] = useState([])
+  const [profileTeamOpen, setProfileTeamOpen] = useState(false)
   const [paymentProviderStatus, setPaymentProviderStatus] = useState({})
   const [caseBillingUsage, setCaseBillingUsage] = useState(null)
   const [caseBillingHistory, setCaseBillingHistory] = useState([])
@@ -105,6 +110,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     () => ('Notification' in window ? Notification.permission : 'unsupported'),
   )
   const handledReminders = useRef(new Set())
+  const activeProfile = profiles.find((profile) => profile.id === activeProfileId)
 
   useEffect(() => {
     document.title = `${pageTitles[currentPage] || 'Dashboard'} | LegalSmart`
@@ -143,6 +149,12 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     setActiveProfileId(profileData.active_profile_id || '')
     if (profileData.active_profile_id) {
       window.localStorage.setItem('legalsmart-active-profile', profileData.active_profile_id)
+      try {
+        const memberData = await authRequest(`/api/profiles/${profileData.active_profile_id}/members`)
+        setProfileMembers(memberData.items || [])
+      } catch {
+        setProfileMembers([])
+      }
     }
     return { billingUsage }
   }, [])
@@ -394,11 +406,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           ? `Your ${billingUsage.plan_name} case quota is used. Renew or upgrade your plan to create more cases.`
           : 'Case saved with its hearing reminder.')
       setEditingCase(null)
-      navigate('/dashboard/cases')
+      navigate(editingReturnPath || '/dashboard/cases')
+      setEditingReturnPath('')
     } catch (saveError) {
       try { await loadWorkspace() } catch { /* ignore reload errors */ }
       setEditingCase(null)
-      navigate('/dashboard/cases')
+      navigate(editingReturnPath || '/dashboard/cases')
+      setEditingReturnPath('')
       setError(`Case details saved, but the file upload failed: ${saveError.message}`)
     } finally {
       setSaving(false)
@@ -533,6 +547,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             busy={saving}
             caseItem={editingCase}
             clients={clients}
+            members={profileMembers}
             onCancel={() => {
               setEditingCase(null)
               setPage('overview')
@@ -583,9 +598,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           onSaveBookmark={saveDictionaryBookmark}
         />
       case 'knowledge':
-        return <KnowledgeHubPage />
+        return <KnowledgeHubPage
+          adminExempt={caseBillingUsage?.admin_exempt}
+          featureAccess={caseBillingUsage?.feature_access}
+          onUpgrade={(feature) => setUpgradePrompt({ feature })}
+        />
       case 'legal-review':
-        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} onNavigate={setPage} payments={payments} region={settings?.language_preferences} />
+        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} initialReportState={reportReturnState} onNavigate={setPage} payments={payments} profiles={profiles} region={settings?.language_preferences} />
       case 'translate-pdf':
         return <PdfTranslatorPage />
       case 'settings':
@@ -605,8 +624,12 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             cases={cases}
             clients={clients}
             invoices={invoices}
-            onEditCase={(item) => {
+            initialReportState={reportReturnState}
+            profiles={profiles}
+            onEditCase={(item, reportState) => {
               setEditingCase(item)
+              setEditingReturnPath('/dashboard')
+              setReportReturnState(reportState)
               setPage('create-case')
             }}
             onNavigate={setPage}
@@ -719,6 +742,16 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           >
             + Profile
           </button>
+          {activeProfile && (
+            <button
+              className="secondary-button profile-create-button"
+              disabled={saving}
+              onClick={() => setProfileTeamOpen(true)}
+              type="button"
+            >
+              Team
+            </button>
+          )}
           <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
           {activePage !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
           <button
@@ -772,9 +805,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               <DashboardHome
                 cases={cases}
                 clients={clients}
+                initialReportState={reportReturnState}
+                profiles={profiles}
                 payments={payments}
-                onEditCase={(item) => {
+                onEditCase={(item, reportState) => {
                   setEditingCase(item)
+                  setEditingReturnPath('/dashboard')
+                  setReportReturnState(reportState)
                   navigate('/dashboard/create-case')
                 }}
                 onNavigate={handleNavigate}
@@ -788,9 +825,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                     busy={saving}
                     caseItem={activeEditingCase}
                     clients={clients}
+                    members={profileMembers}
                     onCancel={() => {
                       setEditingCase(null)
-                      navigate('/dashboard')
+                      navigate(editingReturnPath || '/dashboard')
+                      setEditingReturnPath('')
                     }}
                     onSave={saveCase}
                   />
@@ -808,11 +847,15 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                     profiles={profileOverview}
                     onCreate={() => {
                       setEditingCase(null)
+                      setEditingReturnPath('/dashboard/cases')
+                      setReportReturnState(null)
                       navigate('/dashboard/create-case')
                     }}
                     onDelete={deleteCase}
                     onEdit={(item) => {
                       setEditingCase(item)
+                      setEditingReturnPath('/dashboard/cases')
+                      setReportReturnState(null)
                       navigate('/dashboard/create-case')
                     }}
                   />
@@ -853,24 +896,16 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               />
             } />
             <Route path="knowledge" element={
-              canAccessFeature('legal_knowledge_hub') ? <KnowledgeHubPage /> : <PlanUpgradePrompt
-                feature="legal_knowledge_hub"
-                onClose={() => handleNavigate('overview')}
-                onSelectPlan={(plan) => beginPlanPurchase(plan)}
-                usage={caseBillingUsage}
+              <KnowledgeHubPage
+                adminExempt={caseBillingUsage?.admin_exempt}
+                featureAccess={caseBillingUsage?.feature_access}
+                onUpgrade={(feature) => setUpgradePrompt({ feature })}
               />
             } />
-            <Route path="dictionary" element={
-              canAccessFeature('legal_dictionary') ? <DictionaryPage
-                isAdmin={user?.is_admin}
-                onSaveBookmark={saveDictionaryBookmark}
-              /> : <PlanUpgradePrompt
-                feature="legal_dictionary"
-                onClose={() => handleNavigate('overview')}
-                onSelectPlan={(plan) => beginPlanPurchase(plan)}
-                usage={caseBillingUsage}
-              />
-            } />
+            <Route path="dictionary" element={<DictionaryPage
+              isAdmin={user?.is_admin}
+              onSaveBookmark={saveDictionaryBookmark}
+            />} />
             <Route path="translate-pdf" element={<PdfTranslatorPage />} />
             <Route path="legal-review" element={
               user?.is_admin
@@ -912,6 +947,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         plan={planPurchase.plan}
         usage={caseBillingUsage}
       />}
+      <ProfileTeamDialog
+        open={profileTeamOpen}
+        profileId={activeProfileId}
+        profileName={activeProfile?.name}
+        onClose={() => setProfileTeamOpen(false)}
+        onChanged={loadWorkspace}
+      />
 
       <footer className="workspace-footer">
         <span>Legal practice management</span>

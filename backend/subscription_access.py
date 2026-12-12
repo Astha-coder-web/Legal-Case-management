@@ -16,18 +16,18 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
             "Client management",
             "Multiple client management",
             "Multiple profile management",
+            "Legal Dictionary",
         ],
     },
     "go": {
         "name": "Go",
         "price_paise": 37_500,
         "case_limit": 25,
-        "description": "More room for your practice, plus payment and dictionary tools.",
+        "description": "More room for your practice, plus payment tools.",
         "features": [
             "Everything in Free",
             "25 case creations per purchase",
             "Payment management",
-            "Legal Dictionary",
         ],
     },
     "pro": {
@@ -47,7 +47,6 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
 
 FEATURE_MINIMUM_PLAN = {
     "payment_management": "go",
-    "legal_dictionary": "go",
     "legal_knowledge_hub": "pro",
     "live_court_board": "pro",
     "all_laws": "pro",

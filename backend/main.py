@@ -57,9 +57,12 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from backend import config
 from backend.case_billing import create_case_billing_router, ensure_case_billing_indexes
+from backend.case_reports import case_access as resolve_case_access
+from backend.case_reports import create_case_reports_router
 from backend.dictionary import create_dictionary_router, ensure_dictionary_indexes
 from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_indexes
 from backend.legal_data import create_legal_data_router, ensure_legal_data_indexes
+from backend.pdf_translator import create_pdf_translator_router
 from backend.payments import create_payments_router
 from backend.subscription_access import require_feature_access
 from backend.services.audit import log_event
@@ -69,11 +72,19 @@ from backend.push_notifications import (
     initialize_firebase,
     process_due_push_notifications,
 )
+from backend.mongodb_errors import handle_mongodb_error, redact_mongo_error_message
+from backend.session_indexes import remove_legacy_session_index
 from backend.settings import create_settings_router, ensure_settings_indexes
 from backend.profiles import (
     create_profiles_router,
     ensure_default_profile,
     get_active_profile,
+    can_manage_profile,
+    can_read_profile_resource,
+    can_write_profile_resource,
+    get_profile_membership,
+    is_profile_owner,
+    permission_level,
 )
 from backend.datetime_utils import (
     hearing_display_fields,
@@ -166,6 +177,9 @@ class CaseCreate(RequestModel):
     hearing_at: datetime
     hearing_timezone: str = Field(default="UTC", min_length=1, max_length=64)
     notes: str = Field(default="", max_length=4000)
+    team_access: dict[str, str] = Field(default_factory=dict)
+    client_access: dict[str, str] = Field(default_factory=dict)
+    payment_access: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("case_name", "client_name")
     @classmethod
@@ -189,6 +203,17 @@ class CaseCreate(RequestModel):
     @classmethod
     def _validate_tz_name(cls, v: str) -> str:
         return validate_iana_timezone(v)
+
+    @field_validator("team_access", "client_access", "payment_access")
+    @classmethod
+    def _validate_access_levels(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"no_access", "read_only", "read_write"}
+        cleaned = {}
+        for resource_id, permission in value.items():
+            if permission not in allowed:
+                raise ValueError("Access permission must be no_access, read_only, or read_write")
+            cleaned[str(resource_id)] = permission
+        return cleaned
 
 
 class ClientCreate(RequestModel):
@@ -645,10 +670,16 @@ async def create_case_record(
 
     now = now_utc()
     profile = await get_active_profile(database, user)
+    if not await can_write_profile_resource(database, profile["_id"], user, "case"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have write access to cases in this profile.",
+        )
     case = {
         "_id": case_id,
         "user_id": user["_id"],
         "profile_id": profile["_id"],
+        "owner_id": profile["owner_id"],
         "creation_idempotency_hash": idempotency_hash,
         "case_name": body.case_name,
         "client_name": body.client_name,
@@ -659,6 +690,9 @@ async def create_case_record(
         "hearing_at": body.hearing_at,
         **hearing_display_fields(body.hearing_at, body.hearing_timezone),
         "notes": body.notes.strip(),
+        "team_access": body.team_access,
+        "client_access": body.client_access,
+        "payment_access": body.payment_access,
         "created_at": now,
     }
     try:
@@ -770,9 +804,25 @@ async def lifespan(app: FastAPI):
             sparse=True,
             name="unique_profile_invitation_token",
         )
+        await database.profile_invitations.create_index(
+            [("user_id", ASCENDING), ("status", ASCENDING)],
+            name="user_profile_memberships",
+        )
+        await database.profile_invitations.create_index(
+            [("email", ASCENDING), ("status", ASCENDING)],
+            name="email_profile_memberships",
+        )
+        await database.clients.create_index(
+            [("email", ASCENDING), ("deleted_at", ASCENDING)],
+            name="client_case_access",
+        )
         await database.cases.create_index(
             [("profile_id", ASCENDING), ("status", ASCENDING)],
             name="profile_cases",
+        )
+        await database.cases.create_index(
+            [("profile_id", ASCENDING), ("hearing_at", ASCENDING)],
+            name="profile_case_hearings",
         )
         await database.clients.create_index(
             [("profile_id", ASCENDING), ("deleted_at", ASCENDING)],
@@ -876,7 +926,6 @@ app.include_router(
         get_database,
         current_user,
         require_admin,
-        require_plan_feature,
     )
 )
 app.include_router(
@@ -886,6 +935,8 @@ app.include_router(
         require_plan_feature,
     )
 )
+app.include_router(create_pdf_translator_router(get_database, current_user))
+app.include_router(create_case_reports_router(get_database, current_user))
 app.include_router(
     create_legal_data_router(
         get_database,
@@ -949,6 +1000,13 @@ async def _http_error_handler(
         status_code=exc.status_code,
         content={"detail": exc.detail},
     )
+
+
+@app.exception_handler(PyMongoError)
+async def _mongodb_error_handler(
+    request: Request, exc: PyMongoError
+) -> JSONResponse:
+    return await handle_mongodb_error(request, exc)
 
 
 @app.exception_handler(Exception)
@@ -1269,24 +1327,35 @@ async def list_cases(
     """List cases with cursor-based pagination, sorted by hearing_at ASC."""
     limit = min(max(1, limit), 200)
     profile = await get_active_profile(db, user)
-    query: dict[str, Any] = {"user_id": user["_id"]}
+    query: dict[str, Any] = {}
     if profile_id:
         selected_profile = await db.profiles.find_one({
             "_id": _parse_object_id(profile_id, "Profile"),
-            "owner_id": user["_id"],
             "deleted_at": None,
         })
-        if not selected_profile:
+        if not selected_profile or (
+            selected_profile.get("owner_id") != user["_id"]
+            and not await can_read_profile_resource(db, selected_profile["_id"], user, "case")
+        ):
             raise HTTPException(404, "Profile not found")
         query["profile_id"] = selected_profile["_id"]
     elif not all_profiles:
+        if not await can_read_profile_resource(db, profile["_id"], user, "case"):
+            raise HTTPException(403, "You do not have read access to cases in this profile")
         query["profile_id"] = profile["_id"]
+    elif all_profiles:
+        all_profiles_docs = await db.profiles.find({"deleted_at": None}).to_list(length=None)
+        accessible_profile_ids = []
+        for profile_doc in all_profiles_docs:
+            if await can_read_profile_resource(db, profile_doc["_id"], user, "case"):
+                accessible_profile_ids.append(profile_doc["_id"])
+        query["profile_id"] = {"$in": accessible_profile_ids}
 
     if cursor:
         try:
             cursor_id = ObjectId(cursor)
             # Decode the encoded cursor to get the hearing_at value
-            cursor_query = {"_id": cursor_id, "user_id": user["_id"]}
+            cursor_query = {"_id": cursor_id}
             if profile_id:
                 cursor_query["profile_id"] = selected_profile["_id"]
             elif not all_profiles:
@@ -1314,6 +1383,34 @@ async def list_cases(
 
     result_items = []
     for case in items:
+        case_profile_id = case.get("profile_id")
+        is_owner = case_profile_id is not None and await is_profile_owner(db, case_profile_id, user)
+        if not is_owner:
+            membership = await get_profile_membership(db, case_profile_id, user) if case_profile_id else None
+            if membership:
+                case_permission = membership.get("case_permission", "read_only")
+                override = case.get("team_access", {}).get(str(user["_id"]))
+                if override is not None:
+                    case_permission = override
+                if permission_level(case_permission) < 1:
+                    continue
+            else:
+                client_permission = "no_access"
+                for client_id, permission in case.get("client_access", {}).items():
+                    try:
+                        client_oid = ObjectId(client_id)
+                    except Exception:
+                        continue
+                    client = await db.clients.find_one({
+                        "_id": client_oid,
+                        "email": str(user.get("email", "")).strip().lower(),
+                        "deleted_at": None,
+                    })
+                    if client:
+                        client_permission = permission
+                        break
+                if permission_level(client_permission) < 1:
+                    continue
         s = _serialize(case)
         case_profile_id = case.get("profile_id")
         if case_profile_id:
@@ -1346,14 +1443,37 @@ async def update_case(
 ) -> dict[str, Any]:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    profile = await get_active_profile(db, user)
-    case = await db.cases.find_one({
-        "_id": oid,
-        "user_id": user["_id"],
-        "profile_id": profile["_id"],
-    })
+    case = await db.cases.find_one({"_id": oid})
     if not case:
         raise HTTPException(404, "Case not found")
+    profile = await db.profiles.find_one({
+        "_id": case.get("profile_id"),
+        "deleted_at": None,
+    })
+    if not profile:
+        raise HTTPException(404, "Case not found")
+    membership = await get_profile_membership(db, profile["_id"], user)
+    profile_clients = await db.clients.find({
+        "profile_id": profile["_id"],
+        "deleted_at": None,
+    }).to_list(length=None)
+    profile_clients = [
+        client for client in profile_clients
+        if str(client.get("email", "")).strip().casefold()
+        == str(user.get("email", "")).strip().casefold()
+    ]
+    access = await resolve_case_access(
+        db,
+        user,
+        case,
+        profile,
+        memberships_by_profile={profile["_id"]: membership} if membership else {},
+        clients_by_profile={profile["_id"]: profile_clients},
+    )
+    if not access["can_read"]:
+        raise HTTPException(404, "Case not found")
+    if not access["can_edit"]:
+        raise HTTPException(403, "You do not have write access to this case")
 
     now = now_utc()
     display = hearing_display_fields(body.hearing_at, body.hearing_timezone)
@@ -1369,15 +1489,23 @@ async def update_case(
         "notes": body.notes.strip(),
         "updated_at": now,
     }
-    await db.cases.update_one({"_id": oid, "user_id": user["_id"]}, {"$set": fields})
+    if access["access_type"] != "client":
+        fields.update({
+            "team_access": body.team_access,
+            "client_access": body.client_access,
+            "payment_access": body.payment_access,
+        })
+    await db.cases.update_one({"_id": oid, "profile_id": profile["_id"]}, {"$set": fields})
 
     should_remind = body.hearing_at > now and body.status != "closed"
+    reminder_user_id = case.get("user_id") or user["_id"]
+    reminder_user = await db.users.find_one({"_id": reminder_user_id}) or user
     reminder_fields = {
         **fields,
         "profile_id": profile["_id"],
         "case_status": body.status,
-        "user_name": user["name"],
-        "user_email": user["email"],
+        "user_name": reminder_user.get("name", user["name"]),
+        "user_email": reminder_user.get("email", user["email"]),
         "status": "scheduled" if should_remind else "cancelled",
         "push_status": "scheduled" if should_remind else "cancelled",
         "push_attempts": 0,
@@ -1385,7 +1513,7 @@ async def update_case(
         "delivered_at": None,
     }
     reminder_result = await reminders_db.reminders.update_many(
-        {"user_id": user["_id"], "case_id": oid},
+        {"user_id": reminder_user_id, "case_id": oid},
         {
             "$set": reminder_fields
         },
@@ -1394,13 +1522,16 @@ async def update_case(
         await reminders_db.reminders.insert_one(
             {
                 **reminder_fields,
-                "user_id": user["_id"],
+                "user_id": reminder_user_id,
                 "case_id": oid,
                 "created_at": datetime.now(timezone.utc),
             }
         )
     case.update(fields)
     s = _serialize(case)
+    if access["access_type"] == "client":
+        for restricted_field in ("owner_id", "team_access", "client_access", "payment_access"):
+            s.pop(restricted_field, None)
     s["attachments"] = await list_case_attachments(
         request.app.state.attachments_bucket,
         user["_id"],
@@ -1422,9 +1553,10 @@ async def delete_case(
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
     profile = await get_active_profile(db, user)
+    if not await can_manage_profile(db, profile["_id"], user):
+        raise HTTPException(403, "Only the profile owner or an authorized administrator can delete cases")
     case = await db.cases.find_one({
         "_id": oid,
-        "user_id": user["_id"],
         "profile_id": profile["_id"],
     })
     if not case:
@@ -1475,9 +1607,10 @@ async def upload_case_attachments(
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
     profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "case"):
+        raise HTTPException(403, "You do not have write access to attachments in this case")
     if not await db.cases.find_one({
         "_id": oid,
-        "user_id": user["_id"],
         "profile_id": profile["_id"],
     }):
         raise HTTPException(404, "Case not found")
@@ -1689,18 +1822,29 @@ async def list_clients(
 ) -> dict[str, Any]:
     limit = min(max(1, limit), 200)
     profile = await get_active_profile(db, user)
-    query: dict[str, Any] = {"user_id": user["_id"], "deleted_at": None}
+    query: dict[str, Any] = {"deleted_at": None}
     if profile_id:
         selected_profile = await db.profiles.find_one({
             "_id": _parse_object_id(profile_id, "Profile"),
-            "owner_id": user["_id"],
             "deleted_at": None,
         })
-        if not selected_profile:
+        if not selected_profile or (
+            selected_profile.get("owner_id") != user["_id"]
+            and not await can_read_profile_resource(db, selected_profile["_id"], user, "client")
+        ):
             raise HTTPException(404, "Profile not found")
         query["profile_id"] = selected_profile["_id"]
     elif not all_profiles:
+        if not await can_read_profile_resource(db, profile["_id"], user, "client"):
+            raise HTTPException(403, "You do not have read access to clients in this profile")
         query["profile_id"] = profile["_id"]
+    elif all_profiles:
+        all_profile_docs = await db.profiles.find({"deleted_at": None}).to_list(length=None)
+        ids = []
+        for profile_doc in all_profile_docs:
+            if await can_read_profile_resource(db, profile_doc["_id"], user, "client"):
+                ids.append(profile_doc["_id"])
+        query["profile_id"] = {"$in": ids}
 
     if cursor:
         try:
@@ -1742,6 +1886,8 @@ async def create_client(
 ) -> dict[str, Any]:
     _csrf_check(request)
     profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "client"):
+        raise HTTPException(403, "You do not have write access to clients in this profile")
     doc = {
         "user_id": user["_id"],
         "profile_id": profile["_id"],
@@ -1765,10 +1911,11 @@ async def get_client(
 ) -> dict[str, Any]:
     oid = _parse_object_id(client_id, "Client")
     profile = await get_active_profile(db, user)
+    if not await can_read_profile_resource(db, profile["_id"], user, "client"):
+        raise HTTPException(403, "You do not have read access to clients in this profile")
     doc = await db.clients.find_one(
         {
             "_id": oid,
-            "user_id": user["_id"],
             "profile_id": profile["_id"],
             "deleted_at": None,
         }
@@ -1789,10 +1936,11 @@ async def update_client(
     _csrf_check(request)
     oid = _parse_object_id(client_id, "Client")
     profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "client"):
+        raise HTTPException(403, "You do not have write access to clients in this profile")
     doc = await db.clients.find_one(
         {
             "_id": oid,
-            "user_id": user["_id"],
             "profile_id": profile["_id"],
             "deleted_at": None,
         }
@@ -1826,10 +1974,11 @@ async def delete_client(
     _csrf_check(request)
     oid = _parse_object_id(client_id, "Client")
     profile = await get_active_profile(db, user)
+    if not await can_manage_profile(db, profile["_id"], user):
+        raise HTTPException(403, "Only the profile owner or an authorized administrator can delete clients")
     doc = await db.clients.find_one(
         {
             "_id": oid,
-            "user_id": user["_id"],
             "profile_id": profile["_id"],
             "deleted_at": None,
         }
@@ -1840,7 +1989,7 @@ async def delete_client(
     # Check for linked active cases
     linked = await db.cases.find_one(
         {
-            "user_id": user["_id"],
+            "profile_id": profile["_id"],
             "client_name": doc["name"],
             "status": {"$ne": "closed"},
         }
@@ -1871,7 +2020,10 @@ async def list_payments(
     limit: int = 50,
 ) -> dict[str, Any]:
     limit = min(max(1, limit), 200)
-    query: dict[str, Any] = {"user_id": user["_id"]}
+    profile = await get_active_profile(db, user)
+    if not await can_read_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have read access to payments in this profile")
+    query: dict[str, Any] = {"profile_id": profile["_id"]}
 
     if cursor:
         try:
@@ -1902,8 +2054,12 @@ async def create_payment(
     db: Annotated[Any, Depends(_get_db)],
 ) -> dict[str, Any]:
     _csrf_check(request)
+    profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have write access to payments in this profile")
     doc = {
         "user_id": user["_id"],
+        "profile_id": profile["_id"],
         "description": body.description,
         "amount_cents": body.amount_cents,
         "currency": body.currency,
@@ -1924,7 +2080,10 @@ async def get_payment(
     db: Annotated[Any, Depends(_get_db)],
 ) -> dict[str, Any]:
     oid = _parse_object_id(payment_id, "Payment")
-    doc = await db.payments.find_one({"_id": oid, "user_id": user["_id"]})
+    profile = await get_active_profile(db, user)
+    if not await can_read_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have read access to payments in this profile")
+    doc = await db.payments.find_one({"_id": oid, "profile_id": profile["_id"]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     return _serialize(doc)
@@ -1945,7 +2104,10 @@ async def update_payment(
     """
     _csrf_check(request)
     oid = _parse_object_id(payment_id, "Payment")
-    doc = await db.payments.find_one({"_id": oid, "user_id": user["_id"]})
+    profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have write access to payments in this profile")
+    doc = await db.payments.find_one({"_id": oid, "profile_id": profile["_id"]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     if doc.get("payment_type") == "razorpay":
@@ -1983,7 +2145,10 @@ async def delete_payment(
     """
     _csrf_check(request)
     oid = _parse_object_id(payment_id, "Payment")
-    doc = await db.payments.find_one({"_id": oid, "user_id": user["_id"]})
+    profile = await get_active_profile(db, user)
+    if not await can_manage_profile(db, profile["_id"], user):
+        raise HTTPException(403, "Only the profile owner or an authorized administrator can void payments")
+    doc = await db.payments.find_one({"_id": oid, "profile_id": profile["_id"]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     await db.payments.update_one(
@@ -2001,11 +2166,11 @@ async def delete_payment(
 @app.get("/api/reminders/pending")
 async def list_pending_reminders(
     user: Annotated[dict[str, Any], Depends(current_user)],
+    database: Annotated[Any, Depends(get_database)],
     reminders_db: Annotated[Any, Depends(_get_reminders_db)],
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     limit = min(max(1, limit), 100)
-    database = get_database()
     profile = await get_active_profile(database, user)
     reminders = (
         await reminders_db.reminders.find(

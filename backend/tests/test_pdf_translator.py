@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import uuid
-
 import fitz
 import httpx
 import pytest
@@ -37,45 +35,22 @@ def pdf_with_pages(*texts: str) -> bytes:
     return result
 
 
-def translated_pdf_for(content: bytes, prefix: str) -> bytes:
-    source = fitz.open(stream=content, filetype="pdf")
-    translated_texts = [f"{prefix}: {page.get_text().strip()}" for page in source]
-    source.close()
-    return pdf_with_pages(*translated_texts)
-
-
-class StreamContext:
-    def __init__(self, response, error=None):
-        self.response = response
-        self.error = error
-
-    async def __aenter__(self):
-        if self.error:
-            raise self.error
-        return self.response
-
-    async def __aexit__(self, *_args):
-        return False
-
-
 def install_provider(
     monkeypatch,
     *,
     prefix="Mock translation",
     languages_error=None,
-    post_status=200,
-    post_payload=None,
-    post_error=None,
-    download_status=200,
-    download_error=None,
-    download_bytes=None,
+    translate_status=200,
+    translate_payload=None,
+    translate_error=None,
+    translated_texts=None,
     languages=None,
 ):
     service_url = "http://libretranslate.internal:5000"
     monkeypatch.setenv("LIBRETRANSLATE_URL", service_url)
     monkeypatch.setenv("LIBRETRANSLATE_API_KEY", "test-only-key")
     monkeypatch.delenv("GOOGLE_TRANSLATE_API_KEY", raising=False)
-    observed = {"language_calls": 0, "post_calls": [], "download_calls": []}
+    observed = {"language_calls": 0, "post_calls": []}
 
     if languages is None:
         languages = [
@@ -102,36 +77,22 @@ def install_provider(
                 raise languages_error
             return httpx.Response(200, json=languages)
 
-        async def post(self, url, *, data=None, files=None):
-            observed["post_calls"].append({"url": url, "data": dict(data or {})})
-            uploaded = files["file"]
-            observed["file_name"] = uploaded[0]
-            observed["file_bytes"] = uploaded[1]
-            observed["file_content_type"] = uploaded[2]
-            if post_error:
-                raise post_error
-            if post_status >= 400:
-                return httpx.Response(post_status, json={"error": "provider detail is not exposed"})
-            if post_payload is not None:
-                payload = post_payload
+        async def post(self, url, *, json=None):
+            observed["post_calls"].append({"url": url, "json": json})
+            if translate_error:
+                raise translate_error
+            if translate_status >= 400:
+                return httpx.Response(translate_status, json={"error": "provider detail is not exposed"})
+            if translate_payload is not None:
+                payload = translate_payload
             else:
-                observed["translated_pdf"] = download_bytes or translated_pdf_for(uploaded[1], prefix)
+                source_texts = json["q"]
                 payload = {
-                    "translatedFileUrl": f"{service_url}/download_file/{uuid.uuid4()}.document.pdf",
+                    "translatedText": translated_texts
+                    if translated_texts is not None
+                    else [f"{prefix}: {text}" for text in source_texts],
                 }
             return httpx.Response(200, json=payload)
-
-        def stream(self, method, url):
-            observed["download_calls"].append({"method": method, "url": url})
-            if download_error:
-                return StreamContext(None, download_error)
-            content = download_bytes or observed.get("translated_pdf", pdf_with_pages("Translated PDF"))
-            response = httpx.Response(
-                download_status,
-                content=content if download_status < 400 else b"provider error detail",
-                headers={"content-type": "application/pdf", "content-length": str(len(content))},
-            )
-            return StreamContext(response)
 
     monkeypatch.setattr(pdf_translator.httpx, "AsyncClient", StubAsyncClient)
     return observed
@@ -176,8 +137,9 @@ def _upload(
     )
 
 
-def test_hindi_translation_reader_and_authenticated_download_use_provider_pdf(monkeypatch):
-    observed = install_provider(monkeypatch, prefix="Hindi")
+def test_hindi_translation_reader_and_authenticated_download_use_embedded_unicode_font(monkeypatch):
+    expected_translations = ["धारा 420: गवाहों की सूची।", "सुनवाई की तारीख 15 मार्च 2025।"]
+    observed = install_provider(monkeypatch, translated_texts=expected_translations)
     client = create_client()
     original = pdf_with_pages("Section 420: Witness list.", "Hearing date 15 March 2025.")
     response = _upload(client, original, source="en", target="hi")
@@ -192,21 +154,28 @@ def test_hindi_translation_reader_and_authenticated_download_use_provider_pdf(mo
     assert page_one.json()["target_language"] == "hi"
     assert page_one.json()["source_language"] == "en"
     assert page_one.json()["page"]["original_text"] == "Section 420: Witness list."
-    assert page_one.json()["page"]["translated_text"] == "Hindi: Section 420: Witness list."
+    assert page_one.json()["page"]["translated_text"] == expected_translations[0]
     assert page_two.json()["page"]["number"] == 2
     assert page_two.json()["page"]["original_text"] == "Hearing date 15 March 2025."
-    assert observed["file_name"] == "document.pdf"
-    assert observed["file_bytes"] == original
-    assert observed["file_content_type"] == "application/pdf"
-    assert observed["post_calls"][0]["data"] == {"source": "en", "target": "hi", "api_key": "test-only-key"}
-    assert observed["download_calls"][0]["method"] == "GET"
-    assert "test-only-key" not in observed["download_calls"][0]["url"]
+    assert observed["post_calls"][0]["url"] == "http://libretranslate.internal:5000/translate"
+    assert observed["post_calls"][0]["json"] == {
+        "q": ["Section 420: Witness list.", "Hearing date 15 March 2025."],
+        "source": "en",
+        "target": "hi",
+        "format": "text",
+        "api_key": "test-only-key",
+    }
 
     download = client.get(f"/api/translator/jobs/{job_id}/download", headers={"x-test-user": "alice"})
     assert download.status_code == 200
     assert download.headers["content-type"] == "application/pdf"
     assert "translated_document_hi.pdf" in download.headers["content-disposition"]
-    assert download.content == observed["translated_pdf"]
+    with fitz.open(stream=download.content, filetype="pdf") as translated_pdf:
+        assert translated_pdf.page_count == 2
+        assert translated_pdf[0].get_text().strip() == expected_translations[0]
+        assert translated_pdf[1].get_text().strip() == expected_translations[1]
+        embedded_font_names = {font[3] for font in translated_pdf[0].get_fonts(full=True)}
+        assert any("Noto Sans Devanagari" in name for name in embedded_font_names)
 
 
 @pytest.mark.parametrize(
@@ -223,8 +192,8 @@ def test_hindi_english_and_automatic_sources_are_forwarded(monkeypatch, source, 
     assert job["status"] == "completed"
     assert job["source_language"] == source
     assert job["target_language"] == target
-    assert observed["post_calls"][0]["data"]["source"] == source
-    assert observed["post_calls"][0]["data"]["target"] == target
+    assert observed["post_calls"][0]["json"]["source"] == source
+    assert observed["post_calls"][0]["json"]["target"] == target
 
 
 def test_language_endpoint_checks_both_models_and_requires_authentication(monkeypatch):
@@ -266,7 +235,12 @@ def test_libretranslate_api_key_is_optional(monkeypatch):
     started = _upload(create_client(), pdf_with_pages("Section 8: evidence."), source="en", target="hi")
     assert started.status_code == 202
     assert observed["languages_params"] is None
-    assert observed["post_calls"][0]["data"] == {"source": "en", "target": "hi"}
+    assert observed["post_calls"][0]["json"] == {
+        "q": ["Section 8: evidence."],
+        "source": "en",
+        "target": "hi",
+        "format": "text",
+    }
 
 
 def test_unavailable_libretranslate_service_is_reported_without_leaking_url(monkeypatch):
@@ -358,20 +332,20 @@ def test_unsupported_or_identical_language_pairs_are_rejected(monkeypatch, sourc
     assert response.status_code == 422
 
 
-def test_libretranslate_file_translation_disabled_is_reported(monkeypatch):
-    observed = install_provider(monkeypatch, post_status=403)
+def test_libretranslate_text_translation_rejection_is_reported(monkeypatch):
+    observed = install_provider(monkeypatch, translate_status=403)
     client = create_client()
     started = _upload(client, pdf_with_pages("Section 420."), source="en", target="hi")
     job = client.get(f"/api/translator/jobs/{started.json()['job_id']}", headers={"x-test-user": "alice"}).json()
 
     assert job["status"] == "failed"
-    assert "file translation is enabled" in job["error"]
+    assert "rejected text translation" in job["error"]
     assert "provider detail" not in job["error"]
     assert observed["post_calls"]
 
 
 def test_unavailable_service_and_translation_timeout_are_safe(monkeypatch):
-    observed = install_provider(monkeypatch, post_error=httpx.ReadTimeout("private transport detail"))
+    observed = install_provider(monkeypatch, translate_error=httpx.ReadTimeout("private transport detail"))
     client = create_client()
     started = _upload(client, pdf_with_pages("Section 420."), source="en", target="hi")
     job = client.get(f"/api/translator/jobs/{started.json()['job_id']}", headers={"x-test-user": "alice"}).json()
@@ -382,50 +356,83 @@ def test_unavailable_service_and_translation_timeout_are_safe(monkeypatch):
     assert observed["timeout"].read == pdf_translator.TRANSLATION_TIMEOUT_SECONDS
 
 
-def test_download_failure_and_timeout_are_reported(monkeypatch):
-    install_provider(monkeypatch, download_status=404)
-    client = create_client()
-    missing = _upload(client, pdf_with_pages("Section 420."), source="en", target="hi")
-    missing_job = client.get(f"/api/translator/jobs/{missing.json()['job_id']}", headers={"x-test-user": "alice"}).json()
-    assert missing_job["status"] == "failed"
-    assert "could not return the translated PDF" in missing_job["error"]
-
-    install_provider(monkeypatch, download_error=httpx.ReadTimeout("private file URL"))
-    timed_out = _upload(client, pdf_with_pages("Section 421."), source="en", target="hi")
-    timed_out_job = client.get(f"/api/translator/jobs/{timed_out.json()['job_id']}", headers={"x-test-user": "alice"}).json()
-    assert timed_out_job["status"] == "failed"
-    assert "timed out" in timed_out_job["error"]
-
-
 @pytest.mark.parametrize(
-    "download_url",
+    "translation_payload",
     [
-        "https://attacker.example/download_file/secret.pdf",
-        "http://libretranslate.internal:5000/download_file/../../secret.pdf",
-        "http://libretranslate.internal:5000/translate?file=secret.pdf",
-        "//attacker.example/download_file/secret.pdf",
+        {"translatedText": "not a list"},
+        {"translatedText": [""]},
+        {"translatedText": ["", "second page"]},
+        {"translatedText": ["only one page"]},
     ],
 )
-def test_provider_download_url_cannot_redirect_backend_to_another_path_or_host(monkeypatch, download_url):
-    observed = install_provider(monkeypatch, post_payload={"translatedFileUrl": download_url})
+def test_invalid_or_empty_translation_response_does_not_create_pdf(monkeypatch, translation_payload):
+    install_provider(monkeypatch, translate_payload=translation_payload)
     client = create_client()
-    started = _upload(client, pdf_with_pages("Section 420."), source="en", target="hi")
+    started = _upload(client, pdf_with_pages("Section 420.", "Witness statement."), source="en", target="hi")
     job = client.get(f"/api/translator/jobs/{started.json()['job_id']}", headers={"x-test-user": "alice"}).json()
 
     assert job["status"] == "failed"
-    assert "invalid translated-file location" in job["error"]
-    assert observed["download_calls"] == []
-    assert "attacker.example" not in job["error"]
-
-
-def test_invalid_translated_content_does_not_become_a_download(monkeypatch):
-    install_provider(monkeypatch, download_bytes=b"not a PDF")
-    client = create_client()
-    started = _upload(client, pdf_with_pages("Section 420."), source="en", target="hi")
-    job = client.get(f"/api/translator/jobs/{started.json()['job_id']}", headers={"x-test-user": "alice"}).json()
-    assert job["status"] == "failed"
-    assert "valid translated PDF" in job["error"]
+    assert "LibreTranslate returned" in job["error"]
     assert job["pdf_ready"] is False
+
+
+def test_translation_keeps_blank_pages_and_page_boundaries(monkeypatch):
+    translations = ["धारा 4: साक्ष्य।", "गवाह का बयान।"]
+    observed = install_provider(monkeypatch, translated_texts=translations)
+    client = create_client()
+    content = pdf_with_pages("Section 4: evidence.", "", "Witness statement.")
+    started = _upload(client, content, source="en", target="hi")
+    job = client.get(f"/api/translator/jobs/{started.json()['job_id']}", headers={"x-test-user": "alice"}).json()
+    downloaded = client.get(
+        f"/api/translator/jobs/{started.json()['job_id']}/download",
+        headers={"x-test-user": "alice"},
+    )
+
+    assert job["status"] == "completed"
+    assert job["page_count"] == 3
+    assert observed["post_calls"][0]["json"]["q"] == ["Section 4: evidence.", "Witness statement."]
+    assert job["page"]["translated_text"] == translations[0]
+    with fitz.open(stream=downloaded.content, filetype="pdf") as translated_pdf:
+        assert translated_pdf.page_count == 3
+        assert translated_pdf[0].get_text().strip() == translations[0]
+        assert translated_pdf[1].get_text().strip() == ""
+        assert translated_pdf[2].get_text().strip() == translations[1]
+
+
+def test_generated_pdf_rejects_text_that_would_overflow_a_page():
+    source = pdf_with_pages("Short source page.")
+    long_translation = "Translated legal text. " * 1200
+
+    with pytest.raises(HTTPException) as error:
+        pdf_translator._generate_translated_pdf(source, [long_translation])
+
+    assert error.value.status_code == 422
+    assert "does not fit on page 1" in error.value.detail
+
+
+def test_generated_pdf_preserves_text_across_wrapped_lines():
+    source = pdf_with_pages("Short source page.")
+    translation = "Translated legal text. " * 60
+    result = pdf_translator._generate_translated_pdf(source, [translation])
+
+    with fitz.open(stream=result, filetype="pdf") as translated_pdf:
+        extracted = translated_pdf[0].get_text()
+
+    assert " ".join(extracted.split()) == " ".join(translation.split())
+
+
+def test_generated_pdf_preserves_latin_names_inside_hindi_text():
+    source = pdf_with_pages("Short source page.")
+    translation = "धारा 420: John Smith ने Rs. 500 का भुगतान किया।"
+    result = pdf_translator._generate_translated_pdf(source, [translation])
+
+    with fitz.open(stream=result, filetype="pdf") as translated_pdf:
+        page = translated_pdf[0]
+        assert " ".join(page.get_text().split()) == translation
+        font_names = {font[3] for font in page.get_fonts(full=True)}
+
+    assert "Noto Sans Devanagari Regular" in font_names
+    assert "Helvetica" in font_names
 
 
 def test_document_pages_and_download_are_owner_scoped(monkeypatch):

@@ -229,12 +229,8 @@ def create_knowledge_router(
     require_feature: Any | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/knowledge", tags=["Legal Knowledge Hub"])
-    dictionary_dependencies = [Depends(require_feature("legal_dictionary"))] if require_feature else []
     pro_dependencies = [Depends(require_feature("legal_knowledge_hub"))] if require_feature else []
-    dictionary_router = APIRouter(
-        tags=["Legal Knowledge Hub"],
-        dependencies=dictionary_dependencies,
-    )
+    dictionary_router = APIRouter(tags=["Legal Knowledge Hub"])
     pro_router = APIRouter(
         tags=["Legal Knowledge Hub"],
         dependencies=pro_dependencies,

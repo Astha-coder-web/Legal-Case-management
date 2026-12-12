@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
@@ -24,6 +24,7 @@ MAX_PDF_BYTES = 15 * 1024 * 1024
 MAX_TRANSLATED_PDF_BYTES = 30 * 1024 * 1024
 MAX_PDF_PAGES = 150
 MAX_PDF_CHARS = 300_000
+MAX_TRANSLATION_RESPONSE_BYTES = 5 * 1024 * 1024
 JOB_TTL_SECONDS = 60 * 60
 MAX_ACTIVE_JOBS_PER_USER = 2
 MAX_ACTIVE_JOBS_TOTAL = 8
@@ -117,23 +118,21 @@ def _validate_pdf_metadata(content: bytes) -> None:
             raise HTTPException(status_code=422, detail=f"PDFs must contain between 1 and {MAX_PDF_PAGES} pages.")
 
 
-def _provider_http_error(status_code: int, *, downloading: bool = False) -> HTTPException:
+def _provider_http_error(status_code: int) -> HTTPException:
     if status_code == 429:
         return HTTPException(status_code=429, detail="LibreTranslate is rate limited. Wait a moment and try again.")
     if status_code in (401, 403):
         return HTTPException(
             status_code=503,
-            detail="LibreTranslate rejected file translation. Check its API key and ensure file translation is enabled on the service.",
+            detail="LibreTranslate rejected text translation. Check its API key and service configuration.",
         )
     if status_code == 400:
         return HTTPException(
             status_code=422,
-            detail="LibreTranslate could not process this PDF or language pair. Check PDF support and the installed Hindi-English models.",
+            detail="LibreTranslate could not process this text or language pair. Check the installed Hindi-English models.",
         )
-    if status_code == 404 and downloading:
-        return HTTPException(status_code=502, detail="LibreTranslate could not return the translated PDF. Try the translation again.")
     if status_code == 404:
-        return HTTPException(status_code=503, detail="LibreTranslate file translation is unavailable. Check the service endpoint configuration.")
+        return HTTPException(status_code=503, detail="LibreTranslate text translation is unavailable. Check the service endpoint configuration.")
     return HTTPException(status_code=502, detail="LibreTranslate could not complete the PDF translation.")
 
 
@@ -194,109 +193,192 @@ async def get_supported_languages() -> list[dict[str, str]]:
     return [dict(item) for item in normalized]
 
 
-def _validated_download_url(download_url: str, service_url: str, service: Any) -> str:
-    """Accept only a same-origin, same-prefix LibreTranslate download file path."""
-    if not isinstance(download_url, str) or not download_url or len(download_url) > 2048:
-        raise HTTPException(status_code=502, detail="LibreTranslate returned an invalid translated-file location.")
-    try:
-        candidate = urlsplit(download_url)
-        _ = candidate.port
-        resolved = urlsplit(urljoin(f"{service_url}/", download_url))
-    except ValueError:
-        raise HTTPException(status_code=502, detail="LibreTranslate returned an invalid translated-file location.") from None
+async def _translate_pdf_pages(pages: list[str], source_language: str, target_language: str) -> list[str]:
+    service_url, _, api_key = _service_config()
+    page_indexes = [index for index, text in enumerate(pages) if text.strip()]
+    if not page_indexes:
+        raise HTTPException(status_code=422, detail="No selectable text was found in this PDF.")
 
-    expected_port = service.port or (443 if service.scheme == "https" else 80)
-    try:
-        candidate_port = resolved.port or (443 if resolved.scheme == "https" else 80)
-    except ValueError:
-        candidate_port = None
-    if (
-        resolved.scheme != service.scheme
-        or (resolved.hostname or "").casefold() != (service.hostname or "").casefold()
-        or candidate_port != expected_port
-        or resolved.username
-        or resolved.password
-        or resolved.query
-        or resolved.fragment
-        or "\\" in resolved.path
-        or "%" in resolved.path
-    ):
-        raise HTTPException(status_code=502, detail="LibreTranslate returned an invalid translated-file location.")
-
-    decoded_path = unquote(resolved.path)
-    base_path = service.path.rstrip("/")
-    expected_path = f"{base_path}/download_file/"
-    if decoded_path != resolved.path or not resolved.path.startswith(expected_path):
-        raise HTTPException(status_code=502, detail="LibreTranslate returned an invalid translated-file location.")
-    filename = resolved.path[len(expected_path):]
-    if (
-        not filename
-        or "/" in filename
-        or filename.startswith(".")
-        or not filename.lower().endswith(".pdf")
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,180}", filename)
-    ):
-        raise HTTPException(status_code=502, detail="LibreTranslate returned an invalid translated-file location.")
-
-    # Build the URL from trusted service configuration, never from provider-returned origin data.
-    return f"{service.scheme}://{service.netloc}{resolved.path}"
-
-
-async def _translate_pdf_file(content: bytes, source_language: str, target_language: str) -> bytes:
-    service_url, service, api_key = _service_config()
-    form_data = {"source": source_language, "target": target_language}
+    request_data: dict[str, Any] = {
+        "q": [pages[index] for index in page_indexes],
+        "source": source_language,
+        "target": target_language,
+        "format": "text",
+    }
     if api_key:
-        form_data["api_key"] = api_key
+        request_data["api_key"] = api_key
     timeout = httpx.Timeout(TRANSLATION_TIMEOUT_SECONDS, connect=5.0)
 
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-            response = await client.post(
-                f"{service_url}/translate_file",
-                data=form_data,
-                files={"file": ("document.pdf", content, "application/pdf")},
-            )
+            response = await client.post(f"{service_url}/translate", json=request_data)
             if response.status_code != 200:
-                logger.warning("LibreTranslate file endpoint returned HTTP %s", response.status_code)
+                logger.warning("LibreTranslate text endpoint returned HTTP %s", response.status_code)
                 raise _provider_http_error(response.status_code)
-            if len(response.content) > 16 * 1024:
-                raise HTTPException(status_code=502, detail="LibreTranslate returned an unexpected translation response.")
+            if len(response.content) > MAX_TRANSLATION_RESPONSE_BYTES:
+                raise HTTPException(status_code=502, detail="LibreTranslate returned an oversized translation response.")
             try:
                 payload = response.json()
             except ValueError:
                 raise HTTPException(status_code=502, detail="LibreTranslate returned an unreadable translation response.") from None
-            if not isinstance(payload, dict) or not isinstance(payload.get("translatedFileUrl"), str):
+            translated_texts = payload.get("translatedText") if isinstance(payload, dict) else None
+            if (
+                not isinstance(translated_texts, list)
+                or len(translated_texts) != len(page_indexes)
+                or any(not isinstance(text, str) for text in translated_texts)
+            ):
                 raise HTTPException(status_code=502, detail="LibreTranslate returned an unexpected translation response.")
-
-            download_url = _validated_download_url(payload["translatedFileUrl"], service_url, service)
-            async with client.stream("GET", download_url) as download_response:
-                if download_response.status_code != 200:
-                    logger.warning("LibreTranslate file download returned HTTP %s", download_response.status_code)
-                    raise _provider_http_error(download_response.status_code, downloading=True)
-                length = download_response.headers.get("content-length")
-                if length:
-                    try:
-                        if int(length) > MAX_TRANSLATED_PDF_BYTES:
-                            raise HTTPException(status_code=502, detail="The translated PDF exceeds the download size limit.")
-                    except ValueError:
-                        pass
-                translated = bytearray()
-                async for chunk in download_response.aiter_bytes():
-                    if len(translated) + len(chunk) > MAX_TRANSLATED_PDF_BYTES:
-                        raise HTTPException(status_code=502, detail="The translated PDF exceeds the download size limit.")
-                    translated.extend(chunk)
+            translated_pages = [""] * len(pages)
+            for index, translated_text in zip(page_indexes, translated_texts):
+                if not translated_text.strip():
+                    raise HTTPException(status_code=502, detail="LibreTranslate returned an empty translation for a page containing text.")
+                translated_pages[index] = translated_text
     except HTTPException:
         raise
     except httpx.TimeoutException:
-        raise HTTPException(status_code=504, detail="LibreTranslate file translation timed out. Retry the translation.") from None
+        raise HTTPException(status_code=504, detail="LibreTranslate text translation timed out. Retry the translation.") from None
     except httpx.HTTPError as error:
-        logger.warning("LibreTranslate file request failed (%s)", type(error).__name__)
+        logger.warning("LibreTranslate text request failed (%s)", type(error).__name__)
         raise HTTPException(status_code=502, detail="Could not reach LibreTranslate. Check the service and retry.") from None
 
-    content_bytes = bytes(translated)
-    if not content_bytes.startswith(b"%PDF-"):
-        raise HTTPException(status_code=502, detail="LibreTranslate did not return a valid translated PDF.")
-    return content_bytes
+    return translated_pages
+
+
+def _translated_text_runs(text: str, devanagari_font: Any, latin_font: Any) -> list[tuple[str, str, Any]]:
+    runs: list[tuple[str, str, Any]] = []
+    current_name = ""
+    current_font: Any = None
+    current_text: list[str] = []
+    for character in text:
+        codepoint = ord(character)
+        if devanagari_font.has_glyph(codepoint):
+            font_name, font = "NotoSansDevanagari", devanagari_font
+        elif latin_font.has_glyph(codepoint):
+            font_name, font = "helv", latin_font
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"The translated text contains an unsupported character (U+{codepoint:04X}).",
+            )
+        if current_name and font_name != current_name:
+            runs.append((current_name, "".join(current_text), current_font))
+            current_text = []
+        current_name, current_font = font_name, font
+        current_text.append(character)
+    if current_text:
+        runs.append((current_name, "".join(current_text), current_font))
+    return runs
+
+
+def _translated_text_width(text: str, devanagari_font: Any, latin_font: Any, fontsize: int) -> float:
+    return sum(
+        font.text_length(run, fontsize=fontsize)
+        for _, run, font in _translated_text_runs(text, devanagari_font, latin_font)
+    )
+
+
+def _wrap_translated_text(
+    text: str,
+    width: float,
+    fontsize: int,
+    devanagari_font: Any,
+    latin_font: Any,
+) -> list[str]:
+    lines: list[str] = []
+    for paragraph in text.splitlines():
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+
+        current_line = ""
+        for word in words:
+            if _translated_text_width(word, devanagari_font, latin_font, fontsize) > width:
+                raise HTTPException(
+                    status_code=422,
+                    detail="A translated word is too wide to fit on the PDF page.",
+                )
+            candidate = f"{current_line} {word}".strip()
+            if current_line and _translated_text_width(candidate, devanagari_font, latin_font, fontsize) > width:
+                lines.append(current_line)
+                current_line = word
+            else:
+                current_line = candidate
+        lines.append(current_line)
+    return lines
+
+
+def _generate_translated_pdf(source_pdf: bytes, translated_pages: list[str]) -> bytes:
+    try:
+        import fitz
+    except ImportError:
+        raise HTTPException(status_code=503, detail="PDF support is unavailable. Install the backend PDF dependencies.") from None
+
+    font_path = Path(__file__).resolve().parent / "fonts" / "NotoSansDevanagari-Regular.ttf"
+    if not font_path.is_file():
+        raise HTTPException(status_code=503, detail="The bundled Hindi PDF font is unavailable.")
+
+    try:
+        source_document = fitz.open(stream=source_pdf, filetype="pdf")
+        translated_document = fitz.open()
+        with source_document, translated_document:
+            if source_document.page_count != len(translated_pages):
+                raise HTTPException(status_code=502, detail="The translated page count did not match the source PDF.")
+            for page_number, (source_page, translated_text) in enumerate(
+                zip(source_document, translated_pages),
+                start=1,
+            ):
+                page = translated_document.new_page(
+                    width=source_page.rect.width,
+                    height=source_page.rect.height,
+                )
+                if not translated_text:
+                    continue
+                margin = min(36, min(page.rect.width, page.rect.height) * 0.08)
+                devanagari_font = fitz.Font(fontfile=str(font_path))
+                latin_font = fitz.Font("helv")
+                available_width = page.rect.width - 2 * margin
+                lines = []
+                font_size = 0
+                for font_size in (11, 10, 9, 8, 7):
+                    lines = _wrap_translated_text(
+                        translated_text,
+                        available_width,
+                        font_size,
+                        devanagari_font,
+                        latin_font,
+                    )
+                    line_height = font_size * 1.3
+                    if margin + font_size + len(lines) * line_height <= page.rect.height - margin:
+                        break
+                else:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Translated text does not fit on page {page_number}. Shorten the source page and retry.",
+                    )
+                baseline = margin + font_size
+                for line in lines:
+                    x = margin
+                    for font_name, run, font in _translated_text_runs(line, devanagari_font, latin_font):
+                        page.insert_text(
+                            (x, baseline),
+                            run,
+                            fontname=font_name,
+                            fontfile=str(font_path) if font_name == "NotoSansDevanagari" else None,
+                            fontsize=font_size,
+                        )
+                        x += font.text_length(run, fontsize=font_size)
+                    baseline += line_height
+            translated_pdf = translated_document.tobytes(garbage=4, deflate=True)
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.warning("Translated PDF generation failed (%s)", type(error).__name__)
+        raise HTTPException(status_code=502, detail="Could not generate the translated PDF.") from None
+
+    if len(translated_pdf) > MAX_TRANSLATED_PDF_BYTES:
+        raise HTTPException(status_code=502, detail="The translated PDF exceeds the download size limit.")
+    return translated_pdf
 
 
 def _extract_pdf_pages(content: bytes, language: str = "en", require_text: bool = True) -> list[str]:
@@ -358,9 +440,9 @@ async def _run_translation(job_id: str, content: bytes, source_language: str, ta
         _set_job(job_id, status="processing", stage="extracting", current_page=0)
         original_pages = await asyncio.to_thread(_extract_pdf_pages, content, source_language, True)
         _set_job(job_id, page_count=len(original_pages), stage="translating", current_page=0)
-        translated_pdf = await _translate_pdf_file(content, source_language, target_language)
+        translated_pages = await _translate_pdf_pages(original_pages, source_language, target_language)
         _set_job(job_id, stage="reading")
-        translated_pages = await asyncio.to_thread(_extract_pdf_pages, translated_pdf, target_language, False)
+        translated_pdf = await asyncio.to_thread(_generate_translated_pdf, content, translated_pages)
 
         page_count = max(len(original_pages), len(translated_pages))
         page_rows = [
