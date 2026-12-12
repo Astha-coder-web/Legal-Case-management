@@ -1,5 +1,5 @@
 .knowledge-page {
-  --knowledge-accent: #94734b;
+  --knowledge-accent: #76531b;
 }
 
 .knowledge-page .workspace-alert {
@@ -416,7 +416,7 @@
 :root[data-theme='dark'] .knowledge-lesson-choice {
   border-color: #403a24;
   background: #171717;
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 .court-directory {
@@ -660,7 +660,7 @@
 :root[data-theme='dark'] .knowledge-quiz h4,
 :root[data-theme='dark'] .knowledge-learning-layout > div > h3,
 :root[data-theme='dark'] .knowledge-lesson-list > h3 {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .knowledge-term summary,
@@ -685,7 +685,7 @@
 
 :root[data-theme='dark'] .knowledge-metadata dd,
 :root[data-theme='dark'] .knowledge-provision h3 {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
 :root[data-theme='dark'] .knowledge-provision h4 {
@@ -708,10 +708,10 @@
 :root[data-theme='dark'] .dictionary-detail h3,
 :root[data-theme='dark'] .dictionary-editor h3,
 :root[data-theme='dark'] .dictionary-empty-hint strong {
-  color: #f5f0d7;
+  color: #f8fbff;
 }
 
-:root[data-theme='dark'] .dictionary-source-gaps strong { color: #f5f0d7; }
+:root[data-theme='dark'] .dictionary-source-gaps strong { color: #f8fbff; }
 
 :root[data-theme='dark'] .dictionary-reference-links a,
 :root[data-theme='dark'] .dictionary-attribution a,

@@ -299,7 +299,7 @@
 :root[data-theme='dark'] .pdf-reader-heading h3,
 :root[data-theme='dark'] .pdf-progress-copy strong,
 :root[data-theme='dark'] .pdf-progress-panel strong,
-:root[data-theme='dark'] .pdf-reader-text { color: #f5f0d7; }
+:root[data-theme='dark'] .pdf-reader-text { color: #f8fbff; }
 
 :root[data-theme='dark'] .pdf-dropzone,
 :root[data-theme='dark'] .pdf-reader-paper,
@@ -315,7 +315,7 @@
 :root[data-theme='dark'] .pdf-view-toggle button.is-active,
 :root[data-theme='dark'] .pdf-font-controls button:hover { color: #f3d34e; }
 
-:root[data-theme='dark'] .pdf-reader-text:lang(en) { color: #f5f0d7; }
+:root[data-theme='dark'] .pdf-reader-text:lang(en) { color: #f8fbff; }
 
 :root[data-theme='dark'] .pdf-inline-error {
   border-color: #633a32;
