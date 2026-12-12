@@ -1,4 +1,4 @@
-"""Permission-aware case summaries and PDF reports."""
+﻿"""Permission-aware case summaries and PDF reports."""
 
 from __future__ import annotations
 
@@ -85,6 +85,14 @@ async def case_access(
         override = _permission_from_mapping(case.get("team_access"), str(user["_id"]))
         if override is not None:
             permission = override
+        legacy_case_ids = membership.get("case_ids")
+        if (
+            "case_permission" not in membership
+            and isinstance(legacy_case_ids, list)
+            and legacy_case_ids
+            and case.get("_id") not in legacy_case_ids
+        ):
+            permission = "no_access"
         level = permission_level(permission)
         return {
             "can_read": level >= 1,
@@ -270,13 +278,9 @@ async def _build_report(
             matching_cases.append((case, profile, access))
 
     items = []
-    attachment_case_ids = [
-        case["_id"] for case, _profile, _access in matching_cases
-        if case.get("user_id") == user["_id"]
-    ]
+    attachment_case_ids = [case["_id"] for case, _profile, _access in matching_cases]
     attachment_docs = await database.attachments.find({
         "case_id": {"$in": attachment_case_ids},
-        "user_id": user["_id"],
     }).to_list(length=None) if attachment_case_ids else []
     attachments_by_case: dict[ObjectId, list[dict[str, Any]]] = defaultdict(list)
     for attachment in attachment_docs:
@@ -289,7 +293,7 @@ async def _build_report(
     for case, profile, access in matching_cases:
         hearing_at = _aware_utc(case["hearing_at"])
         local_hearing = hearing_at.astimezone(tz)
-        items.append({
+        item = {
             "id": str(case["_id"]),
             "profile_id": str(profile["_id"]),
             "profile_name": profile.get("name", ""),
@@ -308,7 +312,10 @@ async def _build_report(
             "updated_at": _aware_utc(case["updated_at"]).isoformat() if case.get("updated_at") else None,
             "attachments": attachments_by_case.get(case["_id"], []),
             "can_edit": access["can_edit"],
-        })
+        }
+        if access["access_type"] == "owner":
+            item["team_access"] = case.get("team_access", {})
+        items.append(item)
 
     groups_by_date: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for item in items:
