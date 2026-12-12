@@ -2280,11 +2280,11 @@ async def delete_payment(
 @app.get("/api/reminders/pending")
 async def list_pending_reminders(
     user: Annotated[dict[str, Any], Depends(current_user)],
+    database: Annotated[Any, Depends(_get_db)],
     reminders_db: Annotated[Any, Depends(_get_reminders_db)],
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     limit = min(max(1, limit), 100)
-    database = get_database()
     profile = await get_active_profile(database, user)
     reminders = (
         await reminders_db.reminders.find(
