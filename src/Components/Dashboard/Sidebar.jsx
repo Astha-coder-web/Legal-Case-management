@@ -12,7 +12,7 @@ const navigation = [
   { id: 'settings', label: 'Settings', icon: '⚙' },
 ]
 
-export default function Sidebar({ page, onNavigate, isAdmin = false, featureAccess = {} }) {
+export default function Sidebar({ page, onNavigate, isAdmin = false, featureAccess = {}, canCreateCase = true }) {
   const activeId = page
   const handleClick = (item) => onNavigate(item.id)
 
@@ -20,7 +20,7 @@ export default function Sidebar({ page, onNavigate, isAdmin = false, featureAcce
     <aside className="workspace-sidebar">
       <span className="sidebar-label">WORKSPACE</span>
       <nav aria-label="Workspace pages">
-        {navigation.filter((item) => !item.adminOnly || isAdmin).map((item) => {
+        {navigation.filter((item) => (!item.adminOnly || isAdmin) && (item.id !== 'create-case' || canCreateCase)).map((item) => {
           const locked = Boolean(item.feature && !featureAccess[item.feature] && !isAdmin)
           return (
           <button

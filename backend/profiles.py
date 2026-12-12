@@ -1,6 +1,7 @@
 """Multi-profile workspaces and client profile memberships."""
 
 import secrets
+import re
 from datetime import datetime
 from typing import Annotated, Any, Callable
 
@@ -36,11 +37,113 @@ class MembershipUpdate(RequestModel):
     case_ids: list[str] = Field(default_factory=list)
 
 
+class TeamMemberCreate(RequestModel):
+    user_id: str
+    case_permission: str = Field(pattern=r"^(no_access|read_only|read_write)$")
+
+
+class TeamMemberUpdate(RequestModel):
+    case_permission: str = Field(pattern=r"^(no_access|read_only|read_write)$")
+
+
 def _oid(value: str, label: str) -> ObjectId:
     try:
         return ObjectId(value)
     except Exception:
         raise HTTPException(404, f"{label} not found") from None
+
+
+def permission_level(permission: str | None) -> int:
+    return {"no_access": 0, "read_only": 1, "read_write": 2}.get(permission or "no_access", 0)
+
+
+async def get_profile_membership(
+    database: Any,
+    profile_id: ObjectId,
+    user: dict[str, Any],
+) -> dict[str, Any] | None:
+    entries = await database.profile_invitations.find({"profile_id": profile_id}).to_list(length=None)
+    email = str(user.get("email", "")).strip().casefold()
+    for entry in entries:
+        if entry.get("deleted_at") is not None or entry.get("status") not in ("active", "accepted"):
+            continue
+        if entry.get("user_id") == user["_id"]:
+            return entry
+        if email and str(entry.get("email", "")).strip().casefold() == email:
+            return entry
+    return None
+
+
+async def is_profile_owner(database: Any, profile_id: ObjectId, user: dict[str, Any]) -> bool:
+    return await database.profiles.find_one({
+        "_id": profile_id, "owner_id": user["_id"], "deleted_at": None,
+    }) is not None
+
+
+async def can_manage_profile(database: Any, profile_id: ObjectId, user: dict[str, Any]) -> bool:
+    if await is_profile_owner(database, profile_id, user):
+        return True
+    membership = await get_profile_membership(database, profile_id, user)
+    return bool(membership and membership.get("role") == "administrator")
+
+
+async def can_read_profile_resource(database: Any, profile_id: ObjectId, user: dict[str, Any], resource: str) -> bool:
+    if await is_profile_owner(database, profile_id, user):
+        return True
+    membership = await get_profile_membership(database, profile_id, user)
+    if not membership:
+        return False
+    if resource == "case":
+        # Case-level grants can expose individual matters even when the team
+        # member's profile-wide default is set to No Access.
+        return True
+    permission = membership.get(f"{resource}_permission")
+    if permission is None and resource == "case":
+        permission = membership.get("permission", "read_only")
+    return permission_level(permission) >= 1
+
+
+async def can_write_profile_resource(database: Any, profile_id: ObjectId, user: dict[str, Any], resource: str) -> bool:
+    if await is_profile_owner(database, profile_id, user):
+        return True
+    membership = await get_profile_membership(database, profile_id, user)
+    if not membership:
+        return False
+    permission = membership.get(f"{resource}_permission")
+    if permission is None and resource == "case":
+        permission = membership.get("permission", "read_only")
+    return permission_level(permission) >= 2
+
+
+async def visible_case_counts(database: Any, profile: dict[str, Any], user: dict[str, Any]) -> tuple[int, int]:
+    profile_id = profile["_id"]
+    if profile.get("owner_id") == user["_id"]:
+        total = await database.cases.count_documents({"profile_id": profile_id})
+        active = await database.cases.count_documents({"profile_id": profile_id, "status": "active"})
+        return total, active
+    membership = await get_profile_membership(database, profile_id, user)
+    if not membership:
+        return 0, 0
+    cases = await database.cases.find({"profile_id": profile_id}).to_list(length=None)
+    visible = []
+    user_id = str(user["_id"])
+    for case in cases:
+        permission = membership.get("case_permission", membership.get("permission", "read_only"))
+        team_access = case.get("team_access")
+        override = team_access.get(user_id) if isinstance(team_access, dict) else None
+        if override is not None:
+            permission = override
+        legacy_case_ids = membership.get("case_ids")
+        if (
+            "case_permission" not in membership
+            and isinstance(legacy_case_ids, list)
+            and legacy_case_ids
+            and case.get("_id") not in legacy_case_ids
+        ):
+            permission = "no_access"
+        if permission_level(permission) >= 1:
+            visible.append(case)
+    return len(visible), sum(1 for case in visible if case.get("status") == "active")
 
 
 def _serialize_profile(doc: dict[str, Any]) -> dict[str, Any]:
@@ -121,11 +224,13 @@ async def get_active_profile(database: Any, user: dict[str, Any]) -> dict[str, A
     profile_id = user.get("active_profile_id")
     profile = None
     if profile_id:
-        profile = await database.profiles.find_one({
-            "_id": profile_id if isinstance(profile_id, ObjectId) else _oid(str(profile_id), "Profile"),
-            "owner_id": user["_id"],
-            "deleted_at": None,
-        })
+        oid = profile_id if isinstance(profile_id, ObjectId) else _oid(str(profile_id), "Profile")
+        candidate = await database.profiles.find_one({"_id": oid, "deleted_at": None})
+        if candidate and (
+            candidate.get("owner_id") == user["_id"]
+            or await can_read_profile_resource(database, oid, user, "case")
+        ):
+            profile = candidate
     if profile:
         return profile
     return await ensure_default_profile(database, user)
@@ -147,22 +252,33 @@ def create_profiles_router(
         database: Annotated[Any, Depends(get_database)],
     ) -> dict[str, Any]:
         default_profile = await ensure_default_profile(database, user)
-        profiles = await database.profiles.find({
+        owned_profiles = await database.profiles.find({
             "owner_id": user["_id"],
             "deleted_at": None,
         }).sort("created_at", ASCENDING).to_list(length=None)
+        all_profiles = await database.profiles.find({"deleted_at": None}).sort("created_at", ASCENDING).to_list(length=None)
+        profiles = list(owned_profiles)
+        owned_ids = {item["_id"] for item in owned_profiles}
+        for candidate in all_profiles:
+            if candidate["_id"] not in owned_ids and await can_read_profile_resource(database, candidate["_id"], user, "case"):
+                profiles.append(candidate)
+        profile_ids = {item["_id"] for item in profiles}
         active_id = user.get("active_profile_id") or default_profile["_id"]
+        if active_id not in profile_ids:
+            active_id = default_profile["_id"]
+            await database.users.update_one({"_id": user["_id"]}, {"$set": {"active_profile_id": active_id}})
+            user["active_profile_id"] = active_id
         items = []
         for profile in profiles:
             item = _serialize_profile(profile)
             item["is_active"] = profile["_id"] == active_id
-            item["total_cases"] = await database.cases.count_documents({
-                "user_id": user["_id"], "profile_id": profile["_id"],
-            })
-            item["active_cases"] = await database.cases.count_documents({
-                "user_id": user["_id"], "profile_id": profile["_id"],
-                "status": "active",
-            })
+            membership = await get_profile_membership(database, profile["_id"], user)
+            item["case_permission"] = (
+                "read_write"
+                if profile.get("owner_id") == user["_id"]
+                else (membership or {}).get("case_permission", (membership or {}).get("permission", "no_access"))
+            )
+            item["total_cases"], item["active_cases"] = await visible_case_counts(database, profile, user)
             item["total_clients"] = await database.clients.count_documents({
                 "user_id": user["_id"], "profile_id": profile["_id"],
                 "deleted_at": None,
@@ -176,10 +292,16 @@ def create_profiles_router(
         database: Annotated[Any, Depends(get_database)],
     ) -> dict[str, Any]:
         await ensure_default_profile(database, user)
-        profiles = await database.profiles.find({
+        owned_profiles = await database.profiles.find({
             "owner_id": user["_id"],
             "deleted_at": None,
         }).sort("created_at", ASCENDING).to_list(length=None)
+        all_profiles = await database.profiles.find({"deleted_at": None}).sort("created_at", ASCENDING).to_list(length=None)
+        profiles = list(owned_profiles)
+        owned_ids = {item["_id"] for item in owned_profiles}
+        for candidate in all_profiles:
+            if candidate["_id"] not in owned_ids and await can_read_profile_resource(database, candidate["_id"], user, "case"):
+                profiles.append(candidate)
         items = []
         for profile in profiles:
             profile_id = profile["_id"]
@@ -208,10 +330,7 @@ def create_profiles_router(
                 })
             items.append({
                 **_serialize_profile(profile),
-                "total_cases": await database.cases.count_documents({
-                    "user_id": user["_id"],
-                    "profile_id": profile_id,
-                }),
+                "total_cases": (await visible_case_counts(database, profile, user))[0],
                 "total_clients": len(client_items),
                 "clients": client_items,
             })
@@ -256,9 +375,12 @@ def create_profiles_router(
     ) -> dict[str, Any]:
         oid = _oid(profile_id, "Profile")
         doc = await database.profiles.find_one({
-            "_id": oid, "owner_id": user["_id"], "deleted_at": None,
+            "_id": oid, "deleted_at": None,
         })
-        if not doc:
+        if not doc or (
+            doc.get("owner_id") != user["_id"]
+            and not await can_read_profile_resource(database, oid, user, "case")
+        ):
             raise HTTPException(404, "Profile not found")
         return _serialize_profile(doc)
 
@@ -298,9 +420,12 @@ def create_profiles_router(
         csrf_check(request)
         oid = _oid(profile_id, "Profile")
         doc = await database.profiles.find_one({
-            "_id": oid, "owner_id": user["_id"], "deleted_at": None,
+            "_id": oid, "deleted_at": None,
         })
-        if not doc:
+        if not doc or (
+            doc.get("owner_id") != user["_id"]
+            and not await can_read_profile_resource(database, oid, user, "case")
+        ):
             raise HTTPException(404, "Profile not found")
         await database.users.update_one(
             {"_id": user["_id"]}, {"$set": {"active_profile_id": oid}},
@@ -430,21 +555,103 @@ def create_profiles_router(
         database: Annotated[Any, Depends(get_database)],
     ) -> dict[str, Any]:
         oid = _oid(profile_id, "Profile")
-        if not await database.profiles.find_one({
-            "_id": oid, "owner_id": user["_id"], "deleted_at": None,
-        }):
+        if not await can_manage_profile(database, oid, user):
             raise HTTPException(404, "Profile not found")
-        invitations = await database.profile_invitations.find({
-            "owner_id": user["_id"], "profile_id": oid,
-        }).to_list(length=None)
-        items = [{
-            "id": str(item["_id"]),
-            "email": item["email"],
-            "permission": item["permission"],
-            "case_ids": [str(value) for value in item.get("case_ids", [])],
-            "status": item["status"],
-        } for item in invitations]
+        invitations = await database.profile_invitations.find({"profile_id": oid}).to_list(length=None)
+        items = []
+        for item in invitations:
+            if item.get("deleted_at") is not None or item.get("status") not in ("active", "accepted"):
+                continue
+            if not item.get("user_id"):
+                continue
+            member = await database.users.find_one({"_id": item["user_id"]})
+            if not member:
+                continue
+            items.append({
+                "id": str(item["_id"]),
+                "user_id": str(member["_id"]),
+                "name": member.get("name", ""),
+                "email": member.get("email", item.get("email", "")),
+                "case_permission": item.get("case_permission", item.get("permission", "read_only")),
+                "role": item.get("role", "member"),
+                "status": "active",
+            })
         return {"items": items}
+
+    @router.get("/api/profiles/users/search")
+    async def search_registered_users(
+        q: str,
+        profile_id: str,
+        user: Annotated[dict[str, Any], Depends(current_user)],
+        database: Annotated[Any, Depends(get_database)],
+    ) -> dict[str, Any]:
+        oid = _oid(profile_id, "Profile")
+        if not await is_profile_owner(database, oid, user):
+            raise HTTPException(403, "Only the profile owner can manage team members")
+        query = q.strip().casefold()
+        if len(query) < 2:
+            return {"items": []}
+        current_members = await database.profile_invitations.find({"profile_id": oid}).to_list(length=None)
+        existing_ids = {item.get("user_id") for item in current_members if item.get("status") in ("active", "accepted")}
+        users = await database.users.find({
+            "_id": {"$ne": user["_id"], "$nin": list(existing_ids)},
+            "$or": [
+                {"name": {"$regex": f"^{re.escape(query)}", "$options": "i"}},
+                {"email": {"$regex": f"^{re.escape(query)}", "$options": "i"}},
+            ],
+        }).sort("name", ASCENDING).limit(10).to_list(length=10)
+        items = []
+        for candidate in users:
+            name = str(candidate.get("name", "")).strip()
+            email = str(candidate.get("email", "")).strip().casefold()
+            items.append({"id": str(candidate["_id"]), "name": name, "email": email})
+        return {"items": items}
+
+    @router.post("/api/profiles/{profile_id}/members", status_code=status.HTTP_201_CREATED)
+    async def add_team_member(
+        profile_id: str,
+        body: TeamMemberCreate,
+        request: Request,
+        user: Annotated[dict[str, Any], Depends(current_user)],
+        database: Annotated[Any, Depends(get_database)],
+    ) -> dict[str, Any]:
+        csrf_check(request)
+        oid = _oid(profile_id, "Profile")
+        if not await is_profile_owner(database, oid, user):
+            raise HTTPException(404, "Profile not found")
+        member_oid = _oid(body.user_id, "User")
+        member = await database.users.find_one({"_id": member_oid})
+        if not member:
+            raise HTTPException(404, "Registered user not found")
+        if member_oid == user["_id"]:
+            raise HTTPException(409, "The profile owner is already a full member")
+        if await get_profile_membership(database, oid, member):
+            raise HTTPException(409, "This user is already an active member of the profile")
+        now = datetime.now().astimezone()
+        doc = {
+            "owner_id": user["_id"],
+            "profile_id": oid,
+            "user_id": member_oid,
+            "email": str(member.get("email", "")).strip().casefold(),
+            "case_permission": body.case_permission,
+            "client_permission": "no_access",
+            "payment_permission": "no_access",
+            "role": "member",
+            "status": "active",
+            "deleted_at": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        result = await database.profile_invitations.insert_one(doc)
+        return {
+            "id": str(result.inserted_id),
+            "user_id": body.user_id,
+            "name": member.get("name", ""),
+            "email": doc["email"],
+            "case_permission": body.case_permission,
+            "role": "member",
+            "status": "active",
+        }
 
     @router.put("/api/profiles/{profile_id}/members/{membership_id}")
     async def update_membership(
@@ -458,6 +665,8 @@ def create_profiles_router(
         csrf_check(request)
         poid = _oid(profile_id, "Profile")
         mid = _oid(membership_id, "Membership")
+        if not await is_profile_owner(database, poid, user):
+            raise HTTPException(403, "Only the profile owner can manage team members")
         doc = await database.profile_invitations.find_one({
             "_id": mid, "owner_id": user["_id"], "profile_id": poid,
         })
@@ -487,6 +696,74 @@ def create_profiles_router(
             "case_ids": [str(value) for value in case_ids],
             "status": doc["status"],
         }
+
+    @router.put("/api/profiles/{profile_id}/team-members/{membership_id}")
+    async def update_team_member(
+        profile_id: str,
+        membership_id: str,
+        body: TeamMemberUpdate,
+        request: Request,
+        user: Annotated[dict[str, Any], Depends(current_user)],
+        database: Annotated[Any, Depends(get_database)],
+    ) -> dict[str, Any]:
+        csrf_check(request)
+        poid = _oid(profile_id, "Profile")
+        mid = _oid(membership_id, "Membership")
+        if not await is_profile_owner(database, poid, user):
+            raise HTTPException(403, "Only the profile owner can manage team members")
+        entry = await database.profile_invitations.find_one({
+            "_id": mid, "owner_id": user["_id"], "profile_id": poid,
+            "status": {"$in": ["active", "accepted"]},
+        })
+        if not entry:
+            raise HTTPException(404, "Team member not found")
+        await database.profile_invitations.update_one({"_id": mid}, {"$set": {
+            "case_permission": body.case_permission,
+            "updated_at": datetime.now().astimezone(),
+        }})
+        return {"id": str(mid), "case_permission": body.case_permission}
+
+    @router.delete("/api/profiles/{profile_id}/team-members/{membership_id}", status_code=status.HTTP_204_NO_CONTENT)
+    async def remove_team_member(
+        profile_id: str,
+        membership_id: str,
+        request: Request,
+        user: Annotated[dict[str, Any], Depends(current_user)],
+        database: Annotated[Any, Depends(get_database)],
+    ) -> None:
+        csrf_check(request)
+        poid = _oid(profile_id, "Profile")
+        mid = _oid(membership_id, "Membership")
+        if not await is_profile_owner(database, poid, user):
+            raise HTTPException(403, "Only the profile owner can manage team members")
+        membership = await database.profile_invitations.find_one({
+            "_id": mid, "owner_id": user["_id"], "profile_id": poid,
+            "status": {"$in": ["active", "accepted"]},
+        })
+        if not membership:
+            raise HTTPException(404, "Team member not found")
+        result = await database.profile_invitations.update_one({"_id": mid}, {"$set": {
+            "status": "revoked",
+            "deleted_at": datetime.now().astimezone(),
+            "updated_at": datetime.now().astimezone(),
+        }})
+        if not result.matched_count:
+            raise HTTPException(404, "Team member not found")
+        if membership.get("user_id"):
+            await database.cases.update_many(
+                {"profile_id": poid},
+                {"$unset": {f"team_access.{membership['user_id']}": ""}},
+            )
+            member_user = await database.users.find_one({"_id": membership["user_id"]})
+            if member_user and member_user.get("active_profile_id") == poid:
+                replacement = await database.profiles.find_one({
+                    "owner_id": membership["user_id"], "deleted_at": None,
+                })
+                if replacement:
+                    await database.users.update_one(
+                        {"_id": membership["user_id"]},
+                        {"$set": {"active_profile_id": replacement["_id"]}},
+                    )
 
     @router.delete("/api/profiles/{profile_id}/members/{membership_id}", status_code=status.HTTP_204_NO_CONTENT)
     async def revoke_membership(

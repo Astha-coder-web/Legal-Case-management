@@ -57,6 +57,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from backend import config
 from backend.case_billing import create_case_billing_router, ensure_case_billing_indexes
+from backend.case_reports import case_access as resolve_case_access, create_case_reports_router
 from backend.dictionary import create_dictionary_router, ensure_dictionary_indexes
 from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_indexes
 from backend.legal_data import create_legal_data_router, ensure_legal_data_indexes
@@ -71,9 +72,15 @@ from backend.push_notifications import (
 )
 from backend.settings import create_settings_router, ensure_settings_indexes
 from backend.profiles import (
+    can_manage_profile,
+    can_read_profile_resource,
+    can_write_profile_resource,
     create_profiles_router,
     ensure_default_profile,
+    get_profile_membership,
     get_active_profile,
+    is_profile_owner,
+    permission_level,
 )
 from backend.datetime_utils import (
     hearing_display_fields,
@@ -166,6 +173,7 @@ class CaseCreate(RequestModel):
     hearing_at: datetime
     hearing_timezone: str = Field(default="UTC", min_length=1, max_length=64)
     notes: str = Field(default="", max_length=4000)
+    team_access: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("case_name", "client_name")
     @classmethod
@@ -189,6 +197,14 @@ class CaseCreate(RequestModel):
     @classmethod
     def _validate_tz_name(cls, v: str) -> str:
         return validate_iana_timezone(v)
+
+    @field_validator("team_access")
+    @classmethod
+    def _validate_team_access(cls, value: dict[str, str]) -> dict[str, str]:
+        allowed = {"no_access", "read_only", "read_write"}
+        if any(permission not in allowed for permission in value.values()):
+            raise ValueError("Team access must be no_access, read_only, or read_write")
+        return value
 
 
 class ClientCreate(RequestModel):
@@ -599,20 +615,92 @@ async def save_image_upload(
 
 
 async def list_case_attachments(
-    bucket: Any, user_id: ObjectId, case_id: ObjectId
+    bucket: Any, user_id: ObjectId, case_id: ObjectId, database: Any | None = None
 ) -> list[dict[str, Any]]:
-    files = await bucket.find(
-        {"metadata.user_id": user_id, "metadata.case_id": case_id}
-    ).to_list(length=None)
-    return [
+    attachments = await database.attachments.find({"case_id": case_id}).to_list(length=None) if database is not None else []
+    stored_gridfs_ids = {str(item.get("gridfs_id")) for item in attachments if item.get("gridfs_id")}
+    files = await bucket.find({"metadata.case_id": case_id}).to_list(length=None)
+    items = [
         {
             "id": str(item._id),
             "filename": item.filename,
-            "content_type": item.metadata["content_type"],
+            "content_type": item.metadata.get("content_type", "application/octet-stream"),
             "length": item.length,
         }
         for item in files
+        if str(item._id) not in stored_gridfs_ids
     ]
+    items.extend({
+        "id": str(item["_id"]),
+        "filename": item.get("original_filename", "file"),
+        "content_type": item.get("content_type", "application/octet-stream"),
+        "length": item.get("size", 0),
+    } for item in attachments)
+    return items
+
+
+async def _case_access_for_user(
+    database: Any,
+    user: dict[str, Any],
+    case: dict[str, Any],
+    profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    profile = profile or await database.profiles.find_one({
+        "_id": case.get("profile_id"), "deleted_at": None,
+    })
+    if not profile:
+        return {"can_read": False, "can_edit": False, "access_type": "none"}
+    if profile.get("owner_id") == user["_id"]:
+        return {"can_read": True, "can_edit": True, "access_type": "owner"}
+    membership = await get_profile_membership(database, profile["_id"], user)
+    if membership:
+        return await resolve_case_access(
+            database,
+            user,
+            case,
+            profile,
+            memberships_by_profile={profile["_id"]: membership},
+            clients_by_profile={},
+        )
+    email = str(user.get("email", "")).strip().casefold()
+    matching_clients = await database.clients.find({
+        "profile_id": profile["_id"], "deleted_at": None,
+    }).to_list(length=None)
+    matching_clients = [
+        client for client in matching_clients
+        if str(client.get("email", "")).strip().casefold() == email
+    ]
+    return await resolve_case_access(
+        database,
+        user,
+        case,
+        profile,
+        memberships_by_profile={},
+        clients_by_profile={profile["_id"]: matching_clients},
+    )
+
+
+async def _clean_team_access(
+    database: Any,
+    profile: dict[str, Any],
+    user: dict[str, Any],
+    access: dict[str, str],
+) -> dict[str, str]:
+    if profile.get("owner_id") != user["_id"]:
+        return {}
+    entries = await database.profile_invitations.find({"profile_id": profile["_id"]}).to_list(length=None)
+    valid_user_ids = {
+        str(entry["user_id"])
+        for entry in entries
+        if entry.get("user_id")
+        and entry.get("deleted_at") is None
+        and entry.get("status") in ("active", "accepted")
+    }
+    return {
+        str(member_id): permission
+        for member_id, permission in access.items()
+        if str(member_id) in valid_user_ids
+    }
 
 
 def local_hearing_details(
@@ -645,10 +733,16 @@ async def create_case_record(
 
     now = now_utc()
     profile = await get_active_profile(database, user)
+    if not await can_write_profile_resource(database, profile["_id"], user, "case"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have write access to cases in this profile.",
+        )
     case = {
         "_id": case_id,
         "user_id": user["_id"],
         "profile_id": profile["_id"],
+        "owner_id": profile["owner_id"],
         "creation_idempotency_hash": idempotency_hash,
         "case_name": body.case_name,
         "client_name": body.client_name,
@@ -659,6 +753,7 @@ async def create_case_record(
         "hearing_at": body.hearing_at,
         **hearing_display_fields(body.hearing_at, body.hearing_timezone),
         "notes": body.notes.strip(),
+        "team_access": await _clean_team_access(database, profile, user, body.team_access),
         "created_at": now,
     }
     try:
@@ -900,6 +995,7 @@ app.include_router(
         _csrf_check,
     )
 )
+app.include_router(create_case_reports_router(get_database, current_user))
 
 
 @app.middleware("http")
@@ -1269,69 +1365,94 @@ async def list_cases(
     """List cases with cursor-based pagination, sorted by hearing_at ASC."""
     limit = min(max(1, limit), 200)
     profile = await get_active_profile(db, user)
-    query: dict[str, Any] = {"user_id": user["_id"]}
+    selected_profile = None
+    profile_ids: list[ObjectId]
     if profile_id:
         selected_profile = await db.profiles.find_one({
             "_id": _parse_object_id(profile_id, "Profile"),
-            "owner_id": user["_id"],
             "deleted_at": None,
         })
-        if not selected_profile:
+        if not selected_profile or not await can_read_profile_resource(db, selected_profile["_id"], user, "case"):
             raise HTTPException(404, "Profile not found")
-        query["profile_id"] = selected_profile["_id"]
-    elif not all_profiles:
-        query["profile_id"] = profile["_id"]
+        profile_ids = [selected_profile["_id"]]
+    elif all_profiles:
+        accessible_profiles = await db.profiles.find({"deleted_at": None}).to_list(length=None)
+        profile_ids = []
+        for candidate in accessible_profiles:
+            if await can_read_profile_resource(db, candidate["_id"], user, "case"):
+                profile_ids.append(candidate["_id"])
+    else:
+        if not await can_read_profile_resource(db, profile["_id"], user, "case"):
+            raise HTTPException(403, "You do not have read access to cases in this profile")
+        selected_profile = profile
+        profile_ids = [profile["_id"]]
+
+    base_query: dict[str, Any] = {"profile_id": {"$in": profile_ids}}
+    profile_by_id = {item["_id"]: item for item in await db.profiles.find({
+        "_id": {"$in": profile_ids}, "deleted_at": None,
+    }).to_list(length=None)}
+    last_case = None
 
     if cursor:
         try:
             cursor_id = ObjectId(cursor)
-            # Decode the encoded cursor to get the hearing_at value
-            cursor_query = {"_id": cursor_id, "user_id": user["_id"]}
-            if profile_id:
-                cursor_query["profile_id"] = selected_profile["_id"]
-            elif not all_profiles:
-                cursor_query["profile_id"] = profile["_id"]
-            cursor_case = await db.cases.find_one(cursor_query)
-            if cursor_case:
-                query["$or"] = [
-                    {"hearing_at": {"$gt": cursor_case["hearing_at"]}},
-                    {
-                        "hearing_at": cursor_case["hearing_at"],
-                        "_id": {"$gt": cursor_id},
-                    },
-                ]
+            last_case = await db.cases.find_one({"_id": cursor_id, **base_query})
         except Exception:
             pass
 
-    cases = (
-        await db.cases.find(query)
-        .sort([("hearing_at", ASCENDING), ("_id", ASCENDING)])
-        .to_list(length=limit + 1)
-    )
+    visible: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    scan_after = last_case
+    exhausted = False
+    while len(visible) <= limit and not exhausted:
+        query = dict(base_query)
+        if scan_after:
+            query["$or"] = [
+                {"hearing_at": {"$gt": scan_after["hearing_at"]}},
+                {"hearing_at": scan_after["hearing_at"], "_id": {"$gt": scan_after["_id"]}},
+            ]
+        batch = await db.cases.find(query).sort(
+            [("hearing_at", ASCENDING), ("_id", ASCENDING)]
+        ).to_list(length=200)
+        if not batch:
+            exhausted = True
+            break
+        scan_after = batch[-1]
+        exhausted = len(batch) < 200
+        for case in batch:
+            case_profile = profile_by_id.get(case.get("profile_id"))
+            if not case_profile:
+                continue
+            access = await _case_access_for_user(db, user, case, case_profile)
+            if access["can_read"]:
+                visible.append((case, case_profile, access))
+                if len(visible) > limit:
+                    break
 
-    has_more = len(cases) > limit
-    items = cases[:limit]
-
+    has_more = len(visible) > limit
+    items = visible[:limit]
     result_items = []
-    for case in items:
+    for case, case_profile, access in items:
         s = _serialize(case)
-        case_profile_id = case.get("profile_id")
-        if case_profile_id:
-            case_profile = await db.profiles.find_one({"_id": case_profile_id})
-            if case_profile:
-                s["profile_name"] = case_profile.get("name", "")
-                s["profile_category"] = case_profile.get("category", "")
+        s["profile_name"] = case_profile.get("name", "")
+        s["profile_category"] = case_profile.get("category", "")
+        s["can_edit"] = access["can_edit"]
+        s["can_delete"] = await can_manage_profile(db, case_profile["_id"], user)
+        s["can_manage_access"] = case_profile.get("owner_id") == user["_id"]
+        if not s["can_manage_access"]:
+            s.pop("team_access", None)
+            s.pop("owner_id", None)
         s["attachments"] = await list_case_attachments(
             request.app.state.attachments_bucket,
             user["_id"],
             case["_id"],
+            db,
         )
         result_items.append(s)
 
     return {
         "items": result_items,
         "has_more": has_more,
-        "next_cursor": str(items[-1]["_id"]) if has_more else None,
+        "next_cursor": str(items[-1][0]["_id"]) if has_more else None,
     }
 
 
@@ -1346,14 +1467,17 @@ async def update_case(
 ) -> dict[str, Any]:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    profile = await get_active_profile(db, user)
-    case = await db.cases.find_one({
-        "_id": oid,
-        "user_id": user["_id"],
-        "profile_id": profile["_id"],
-    })
+    case = await db.cases.find_one({"_id": oid})
     if not case:
         raise HTTPException(404, "Case not found")
+    profile = await db.profiles.find_one({"_id": case.get("profile_id"), "deleted_at": None})
+    if not profile:
+        raise HTTPException(404, "Case not found")
+    access = await _case_access_for_user(db, user, case, profile)
+    if not access["can_read"]:
+        raise HTTPException(404, "Case not found")
+    if not access["can_edit"]:
+        raise HTTPException(403, "You do not have write access to this case")
 
     now = now_utc()
     display = hearing_display_fields(body.hearing_at, body.hearing_timezone)
@@ -1369,15 +1493,19 @@ async def update_case(
         "notes": body.notes.strip(),
         "updated_at": now,
     }
-    await db.cases.update_one({"_id": oid, "user_id": user["_id"]}, {"$set": fields})
+    if profile.get("owner_id") == user["_id"]:
+        fields["team_access"] = await _clean_team_access(db, profile, user, body.team_access)
+    await db.cases.update_one({"_id": oid, "profile_id": profile["_id"]}, {"$set": fields})
 
     should_remind = body.hearing_at > now and body.status != "closed"
+    reminder_user_id = case.get("user_id") or user["_id"]
+    reminder_user = await db.users.find_one({"_id": reminder_user_id}) or user
     reminder_fields = {
         **fields,
         "profile_id": profile["_id"],
         "case_status": body.status,
-        "user_name": user["name"],
-        "user_email": user["email"],
+        "user_name": reminder_user.get("name", user["name"]),
+        "user_email": reminder_user.get("email", user["email"]),
         "status": "scheduled" if should_remind else "cancelled",
         "push_status": "scheduled" if should_remind else "cancelled",
         "push_attempts": 0,
@@ -1385,7 +1513,7 @@ async def update_case(
         "delivered_at": None,
     }
     reminder_result = await reminders_db.reminders.update_many(
-        {"user_id": user["_id"], "case_id": oid},
+        {"user_id": reminder_user_id, "case_id": oid},
         {
             "$set": reminder_fields
         },
@@ -1394,17 +1522,24 @@ async def update_case(
         await reminders_db.reminders.insert_one(
             {
                 **reminder_fields,
-                "user_id": user["_id"],
+                "user_id": reminder_user_id,
                 "case_id": oid,
                 "created_at": datetime.now(timezone.utc),
             }
         )
     case.update(fields)
     s = _serialize(case)
+    s["can_edit"] = access["can_edit"]
+    s["can_delete"] = await can_manage_profile(db, profile["_id"], user)
+    s["can_manage_access"] = profile.get("owner_id") == user["_id"]
+    if not s["can_manage_access"]:
+        s.pop("team_access", None)
+        s.pop("owner_id", None)
     s["attachments"] = await list_case_attachments(
         request.app.state.attachments_bucket,
         user["_id"],
         oid,
+        db,
     )
     await log_event(db, event="case_updated", user_id=user["_id"],
                     details={"case_id": case_id})
@@ -1421,17 +1556,15 @@ async def delete_case(
 ) -> None:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    profile = await get_active_profile(db, user)
-    case = await db.cases.find_one({
-        "_id": oid,
-        "user_id": user["_id"],
-        "profile_id": profile["_id"],
-    })
+    case = await db.cases.find_one({"_id": oid})
     if not case:
         raise HTTPException(404, "Case not found")
+    profile = await db.profiles.find_one({"_id": case.get("profile_id"), "deleted_at": None})
+    if not profile or not await can_manage_profile(db, profile["_id"], user):
+        raise HTTPException(404, "Case not found")
 
-    await db.cases.delete_one({"_id": oid, "user_id": user["_id"]})
-    await reminders_db.reminders.delete_many({"user_id": user["_id"], "case_id": oid})
+    await db.cases.delete_one({"_id": oid, "profile_id": profile["_id"]})
+    await reminders_db.reminders.delete_many({"case_id": oid})
 
     # Delete Cloudinary attachments
     cld_docs = await db.attachments.find({"case_id": oid}).to_list(length=None)
@@ -1474,13 +1607,15 @@ async def upload_case_attachments(
 ) -> list[dict[str, Any]]:
     _csrf_check(request)
     oid = _parse_object_id(case_id, "Case")
-    profile = await get_active_profile(db, user)
-    if not await db.cases.find_one({
-        "_id": oid,
-        "user_id": user["_id"],
-        "profile_id": profile["_id"],
-    }):
+    case = await db.cases.find_one({"_id": oid})
+    if not case:
         raise HTTPException(404, "Case not found")
+    profile = await db.profiles.find_one({"_id": case.get("profile_id"), "deleted_at": None})
+    access = await _case_access_for_user(db, user, case, profile)
+    if not access["can_read"]:
+        raise HTTPException(404, "Case not found")
+    if not access["can_edit"]:
+        raise HTTPException(403, "You do not have write access to attachments in this case")
     if not files:
         raise HTTPException(400, "Select at least one file")
 
@@ -1561,12 +1696,16 @@ async def download_case_attachment(
     For GridFS legacy files: streams the file directly.
     """
     case_oid = _parse_object_id(case_id, "Case")
-    if not await db.cases.find_one({"_id": case_oid, "user_id": user["_id"]}):
+    case = await db.cases.find_one({"_id": case_oid})
+    if not case:
+        raise HTTPException(404, "File not found")
+    access = await _case_access_for_user(db, user, case)
+    if not access["can_read"]:
         raise HTTPException(404, "File not found")
 
     att_oid = _parse_object_id(attachment_id, "File")
     adoc = await db.attachments.find_one(
-        {"_id": att_oid, "case_id": case_oid, "user_id": user["_id"]}
+        {"_id": att_oid, "case_id": case_oid}
     )
     if adoc:
         # If this is a GridFS-backed attachment (no Cloudinary public_id), stream directly
@@ -1610,15 +1749,12 @@ async def download_case_attachment(
     # Legacy GridFS path
     bucket = database.get_attachments_bucket()
     file_oid = _parse_object_id(attachment_id, "File")
-    if not await db.cases.find_one({"_id": case_oid, "user_id": user["_id"]}):
-        raise HTTPException(404, "File not found")
     try:
         gf = await bucket.open_download_stream(file_oid)
     except GridFSError:
         raise HTTPException(404, "File not found") from None
     if (
-        gf.metadata.get("user_id") != user["_id"]
-        or gf.metadata.get("case_id") != case_oid
+        gf.metadata.get("case_id") != case_oid
     ):
         raise HTTPException(404, "File not found")
 
@@ -1650,18 +1786,30 @@ async def delete_case_attachment(
 ) -> None:
     _csrf_check(request)
     case_oid = _parse_object_id(case_id, "Case")
-    if not await db.cases.find_one({"_id": case_oid, "user_id": user["_id"]}):
+    case = await db.cases.find_one({"_id": case_oid})
+    if not case:
         raise HTTPException(404, "File not found")
+    access = await _case_access_for_user(db, user, case)
+    if not access["can_read"]:
+        raise HTTPException(404, "File not found")
+    if not access["can_edit"]:
+        raise HTTPException(403, "You do not have write access to this case")
 
     att_oid = _parse_object_id(attachment_id, "File")
     adoc = await db.attachments.find_one(
-        {"_id": att_oid, "case_id": case_oid, "user_id": user["_id"]}
+        {"_id": att_oid, "case_id": case_oid}
     )
     if not adoc:
         raise HTTPException(404, "File not found")
 
+    gridfs_id = adoc.get("gridfs_id")
+    if gridfs_id:
+        try:
+            await AsyncGridFSBucket(db, bucket_name="case_attachments").delete(ObjectId(gridfs_id))
+        except Exception as exc:
+            logger.warning("Could not delete GridFS attachment %s: %s", attachment_id, exc)
     storage = get_storage_service()
-    sid = adoc.get("cloudinary_public_id") or adoc.get("storage_id", "")
+    sid = adoc.get("cloudinary_public_id") or (adoc.get("storage_id", "") if not gridfs_id else "")
     rtype = adoc.get("cloudinary_resource_type", "auto")
     if sid:
         try:
