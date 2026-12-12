@@ -58,12 +58,24 @@ function describeApiError(response, payload, rawBody, path, method) {
     ? `${method} ${requestPath}`
     : ''
   const requestContext = requestLabel ? ` (${requestLabel})` : ''
-  const detail = Array.isArray(payload?.detail)
-    ? payload.detail.map((issue) => {
+  const responseDetail = payload?.detail
+  const detail = Array.isArray(responseDetail)
+    ? responseDetail.map((issue) => {
       const field = Array.isArray(issue.loc) ? issue.loc.slice(1).join('.') : ''
       return field ? `${field}: ${issue.msg}` : issue.msg
     }).join('; ')
-    : payload?.detail
+    : typeof responseDetail === 'string'
+      ? responseDetail
+      : responseDetail?.message || responseDetail?.detail
+
+  if (
+    response.status === 402
+    && requestPath.startsWith('/api/dictionary/english/')
+    && responseDetail?.code === 'PLAN_FEATURE_REQUIRED'
+    && responseDetail?.feature === 'legal_dictionary'
+  ) {
+    return 'The running API is outdated and is incorrectly requiring a plan for English dictionary searches. Restart FastAPI with the restored code.'
+  }
 
   if (typeof detail === 'string' && detail) {
     return response.status >= 500 && requestContext

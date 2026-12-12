@@ -1006,11 +1006,11 @@ app.include_router(
     )
 )
 app.include_router(
+    # English and legal dictionary lookups are included in the free plan.
     create_dictionary_router(
         get_database,
         current_user,
         require_admin,
-        require_plan_feature,
     )
 )
 app.include_router(
