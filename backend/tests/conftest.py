@@ -113,43 +113,51 @@ class FakeCollection:
                 for branch in expected
             )
 
-        # Support nested key access via dot notation
-        value = doc
-        exists = True
+        # Support nested keys and MongoDB's dot notation through array items.
+        values = [doc]
         for part in key.split("."):
-            if isinstance(value, dict) and part in value:
-                value = value.get(part)
-            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
-                value = value[int(part)]
-            else:
-                exists = False
-                value = None
+            next_values = []
+            for value in values:
+                if isinstance(value, dict) and part in value:
+                    next_values.append(value[part])
+                elif isinstance(value, list):
+                    if part.isdigit() and int(part) < len(value):
+                        next_values.append(value[int(part)])
+                    else:
+                        next_values.extend(
+                            item[part] for item in value
+                            if isinstance(item, dict) and part in item
+                        )
+            values = next_values
+            if not values:
                 break
+        exists = bool(values)
+        value = values[0] if len(values) == 1 else values
 
         if isinstance(expected, dict) and any(key.startswith("$") for key in expected):
             if "$exists" in expected:
                 if exists != expected["$exists"]:
                     return False
-            if "$gt" in expected and (value is None or value <= expected["$gt"]):
+            if "$gt" in expected and not any(item is not None and item > expected["$gt"] for item in values):
                 return False
-            if "$gte" in expected and (value is None or value < expected["$gte"]):
+            if "$gte" in expected and not any(item is not None and item >= expected["$gte"] for item in values):
                 return False
-            if "$lt" in expected and (value is None or value >= expected["$lt"]):
+            if "$lt" in expected and not any(item is not None and item < expected["$lt"] for item in values):
                 return False
-            if "$lte" in expected and (value is None or value > expected["$lte"]):
+            if "$lte" in expected and not any(item is not None and item <= expected["$lte"] for item in values):
                 return False
-            if "$ne" in expected and value == expected["$ne"]:
+            if "$ne" in expected and any(item == expected["$ne"] for item in values):
                 return False
-            if "$in" in expected and value not in expected["$in"]:
+            if "$in" in expected and not any(item in expected["$in"] for item in values):
                 return False
-            if "$nin" in expected and value in expected["$nin"]:
+            if "$nin" in expected and any(item in expected["$nin"] for item in values):
                 return False
             if "$regex" in expected:
                 flags = re.IGNORECASE if "i" in expected.get("$options", "") else 0
-                if value is None or re.search(expected["$regex"], str(value), flags) is None:
+                if not any(re.search(expected["$regex"], str(item), flags) for item in values):
                     return False
             return True
-        return value == expected
+        return any(item == expected for item in values)
 
     async def insert_one(self, doc: dict) -> SimpleNamespace:
         if self.unique_field:
@@ -188,6 +196,17 @@ class FakeCollection:
             values = document.setdefault(field, [])
             if value not in values:
                 values.append(value)
+        for field, value in update.get("$push", {}).items():
+            document.setdefault(field, []).append(value)
+        for field, condition in update.get("$pull", {}).items():
+            values = document.setdefault(field, [])
+            if isinstance(condition, dict):
+                document[field] = [
+                    item for item in values
+                    if not all(FakeCollection._match(item, key, expected) for key, expected in condition.items())
+                ]
+            else:
+                document[field] = [item for item in values if item != condition]
 
     async def update_one(
         self, query: dict, update: dict, upsert: bool = False
@@ -378,6 +397,7 @@ class FakeDatabase:
         self.cases           = FakeCollection()
         self.clients         = FakeCollection()
         self.payments        = FakeCollection()
+        self.lawyer_payment_accounts = FakeCollection()
         self.attachments     = FakeCollection()
         self.webhook_events  = FakeCollection(unique_field="event_id")
         self.audit_log       = FakeCollection()

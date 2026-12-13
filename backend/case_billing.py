@@ -2013,7 +2013,9 @@ def create_case_billing_router(
         database: Any = database_dependency,
         reminders_database: Any = reminders_dependency,
     ) -> dict[str, Any]:
-        return await create_case_flow(body, user, database, reminders_database, idempotency_key)
+        result = await create_case_flow(body, user, database, reminders_database, idempotency_key)
+        result.setdefault("attachments", [])
+        return result
 
     create_case.__annotations__["body"] = case_model
     router.add_api_route("/api/cases", create_case, methods=["POST"], status_code=status.HTTP_201_CREATED)

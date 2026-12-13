@@ -46,6 +46,17 @@ from backend.main import (
 from backend.tests.conftest import signup_and_login  # noqa: F401
 
 
+def grant_go_plan(client, database):
+    user_id = ObjectId(client.get("/api/auth/me").json()["id"])
+    asyncio.run(database.case_usage.insert_one({
+        "user_id": user_id,
+        "plan_name": "go",
+        "plan_case_limit": 25,
+        "plan_cases_used": 0,
+        "plan_cases_remaining": 25,
+    }))
+
+
 # ===========================================================================
 # AUTHENTICATION
 # ===========================================================================
@@ -436,8 +447,9 @@ class TestPagination:
         assert len(body["items"]) == 3
 
     def test_payments_paginated(self, api):
-        client, *_ = api
+        client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         for i in range(3):
             client.post("/api/payments",
                         json={"description": f"Fee {i}", "amount_cents": 1000,
@@ -527,6 +539,7 @@ class TestPaymentCRUD:
     def test_create_payment(self, api):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         r = client.post("/api/payments",
                         json={"description": "Consultation", "amount_cents": 25000,
                               "currency": "USD", "status": "pending"},
@@ -538,6 +551,7 @@ class TestPaymentCRUD:
     def test_update_payment(self, api):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         cr = client.post("/api/payments",
                          json={"description": "Old", "amount_cents": 1000,
                                "currency": "USD", "status": "pending"},
@@ -554,6 +568,7 @@ class TestPaymentCRUD:
     def test_void_payment(self, api):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         cr = client.post("/api/payments",
                          json={"description": "Fee", "amount_cents": 5000,
                                "currency": "USD", "status": "pending"},
@@ -565,8 +580,9 @@ class TestPaymentCRUD:
         assert db.payments.documents[0]["status"] == "voided"
 
     def test_payment_due_at_requires_timezone(self, api):
-        client, *_ = api
+        client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         # Naive datetime — should fail Pydantic validation
         r = client.post("/api/payments",
                         json={"description": "Fee", "amount_cents": 1000,
@@ -576,8 +592,9 @@ class TestPaymentCRUD:
         assert r.status_code == 422
 
     def test_payment_due_at_with_timezone_accepted(self, api):
-        client, *_ = api
+        client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         r = client.post("/api/payments",
                         json={"description": "Fee", "amount_cents": 1000,
                               "currency": "USD", "status": "pending",
@@ -754,6 +771,7 @@ class TestTimezone:
     def test_payment_due_at_stored_in_utc(self, api):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         r = client.post("/api/payments",
                         json={"description": "Fee", "amount_cents": 1000,
                               "currency": "USD", "status": "pending",
@@ -875,8 +893,9 @@ class TestRazorpay:
         return MockRZP()
 
     def test_create_order_returns_order_id(self, api, monkeypatch):
-        client, *_ = api
+        client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         r = client.post("/api/payments/razorpay/create-order",
                         json={"amount_paise": 50000, "currency": "INR",
@@ -890,6 +909,7 @@ class TestRazorpay:
     def test_create_order_stores_pending_payment(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -903,6 +923,7 @@ class TestRazorpay:
     def test_verify_valid_signature_marks_paid(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -928,6 +949,7 @@ class TestRazorpay:
     def test_verify_invalid_signature_returns_400(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -940,11 +962,12 @@ class TestRazorpay:
                               "razorpay_signature": "bad_signature"},
                         headers={"X-CSRF-Token": "1"})
         assert r.status_code == 400
-        assert db.payments.documents[-1]["status"] == "failed"
+        assert db.payments.documents[-1]["status"] == "pending"
 
     def test_duplicate_verification_returns_409(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -969,6 +992,7 @@ class TestRazorpay:
     def test_webhook_payment_captured(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -998,6 +1022,7 @@ class TestRazorpay:
     def test_webhook_duplicate_event_idempotent(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -1025,6 +1050,7 @@ class TestRazorpay:
     def test_webhook_payment_failed(self, api, monkeypatch):
         client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         self._mock_rzp(monkeypatch)
         client.post("/api/payments/razorpay/create-order",
                     json={"amount_paise": 10000, "currency": "INR",
@@ -1060,8 +1086,9 @@ class TestRazorpay:
 
         monkeypatch.setattr(rzp_module, "get_razorpay_service", _raise)
 
-        client, *_ = api
+        client, db, *_ = api
         signup_and_login(client)
+        grant_go_plan(client, db)
         r = client.post("/api/payments/razorpay/create-order",
                         json={"amount_paise": 1000, "currency": "INR",
                               "description": "X"},

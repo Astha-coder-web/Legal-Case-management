@@ -103,6 +103,8 @@ MONGODB_DATABASE = config.MONGODB_DATABASE
 MONGODB_REMINDERS_DATABASE = config.MONGODB_REMINDERS_DATABASE
 JWT_SECRET = os.getenv("JWT_SECRET", "")
 JWT_ALGORITHM = "HS256"
+MAX_FAILED_LOGIN_ATTEMPTS = 5
+LOGIN_LOCK_DURATION = timedelta(minutes=15)
 SESSION_IDLE_MINUTES = 30
 REMEMBER_SESSION_IDLE_DAYS = 7
 SESSION_MAX_HOURS = 12
@@ -299,14 +301,6 @@ class PaymentUpdate(BaseModel):
         if v is not None:
             return require_utc(v)
         return v
-
-
-class RazorpayOrderRequest(BaseModel):
-    amount_paise: int = Field(gt=0, le=100_000_000, description="Amount in paise (100 paise = 1 INR)")
-    currency: str = Field(default="INR", pattern=r"^[A-Z]{3}$")
-    description: str = Field(min_length=1, max_length=160)
-    case_id: str | None = Field(default=None)
-    client_id: str | None = Field(default=None)
 
 
 class RazorpayVerifyRequest(BaseModel):
@@ -1240,17 +1234,47 @@ async def login(
 ) -> UserResponse:
     email = _normalized_email(str(body.email))
     user = await db.users.find_one({"email": email})
+    now = now_utc()
+    if user and user.get("locked_until") and user["locked_until"] > now:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed login attempts. Try again later.",
+        )
+
     stored_password_hash = (
         user["password_hash"] if user else dummy_password_hash
     )
     password_matches = password_hash.verify(body.password, stored_password_hash)
     if not user or not password_matches:
+        if user:
+            await db.users.update_one(
+                {"_id": user["_id"]},
+                {"$inc": {"failed_login_attempts": 1}},
+            )
+            updated_user = await db.users.find_one({"_id": user["_id"]})
+            if updated_user and updated_user.get("failed_login_attempts", 0) >= MAX_FAILED_LOGIN_ATTEMPTS:
+                await db.users.update_one(
+                    {"_id": user["_id"]},
+                    {"$set": {"locked_until": now + LOGIN_LOCK_DURATION}},
+                )
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "Too many failed login attempts. Try again later.",
+                )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    now = now_utc()
+    if user.get("failed_login_attempts") or user.get("locked_until"):
+        await db.users.update_one(
+            {"_id": user["_id"]},
+            {
+                "$set": {"failed_login_attempts": 0},
+                "$unset": {"locked_until": ""},
+            },
+        )
+
     remember_me = body.remember_me
     expires_at = now + session_max_duration(remember_me)
     access_expires_at = now + timedelta(minutes=ACCESS_TOKEN_MINUTES)
@@ -1967,6 +1991,7 @@ async def upload_case_attachments(
 async def download_case_attachment(
     case_id: str,
     attachment_id: str,
+    request: Request,
     user: Annotated[dict[str, Any], Depends(current_user)],
     db: Annotated[Any, Depends(_get_db)],
 ) -> Any:
@@ -1993,7 +2018,7 @@ async def download_case_attachment(
             adoc.get("storage_id") if not adoc.get("cloudinary_public_id") else None
         )
         if gridfs_id:
-            bucket = database.get_attachments_bucket()
+            bucket = request.app.state.attachments_bucket
             try:
                 gf = await bucket.open_download_stream(ObjectId(gridfs_id))
             except (GridFSError, Exception):
@@ -2027,7 +2052,7 @@ async def download_case_attachment(
         return RedirectResponse(url=url, status_code=302)
 
     # Legacy GridFS path
-    bucket = database.get_attachments_bucket()
+    bucket = request.app.state.attachments_bucket
     file_oid = _parse_object_id(attachment_id, "File")
     try:
         gf = await bucket.open_download_stream(file_oid)
@@ -2526,43 +2551,145 @@ async def mark_reminder_delivered(
 # Razorpay — payment gateway
 # ---------------------------------------------------------------------------
 
-@app.post("/api/payments/razorpay/create-order", status_code=status.HTTP_201_CREATED)
-async def razorpay_create_order(
+@app.post(
+    "/api/payments/razorpay/verify",
+    dependencies=[Depends(require_plan_feature("payment_management"))],
+)
+async def razorpay_verify_payment(
     request: Request,
-    body: RazorpayOrderRequest,
+    body: RazorpayVerifyRequest,
     user: Annotated[dict[str, Any], Depends(current_user)],
     db: Annotated[Any, Depends(_get_db)],
 ) -> dict[str, Any]:
-    """Create a Razorpay order and persist the payment record."""
     _csrf_check(request)
+    profile = await get_active_profile(db, user)
+    if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have write access to payments in this profile")
+    payment = await db.payments.find_one({
+        "razorpay_order_id": body.razorpay_order_id,
+        "payment_type": "razorpay",
+        "$or": [
+            {"profile_id": profile["_id"]},
+            {"user_id": user["_id"], "profile_id": {"$exists": False}},
+        ],
+    })
+    if not payment:
+        raise HTTPException(404, "Payment order not found")
+    if payment.get("status") == "paid":
+        raise HTTPException(409, "Payment has already been verified.")
+
+    from backend.services.razorpay_service import (
+        RazorpayError,
+        RazorpayNotConfigured,
+        get_razorpay_service,
+    )
+    try:
+        rzp = get_razorpay_service()
+    except RazorpayNotConfigured:
+        raise HTTPException(503, "Payment gateway not configured.") from None
+    if not rzp.verify_payment_signature(
+        body.razorpay_order_id,
+        body.razorpay_payment_id,
+        body.razorpay_signature,
+    ):
+        await log_event(
+            db,
+            event="razorpay_verification_failed",
+            user_id=user["_id"],
+            details={"razorpay_order_id": body.razorpay_order_id},
+        )
+        raise HTTPException(400, "Payment signature verification failed.")
+    try:
+        provider_payment = rzp.fetch_payment(body.razorpay_payment_id)
+    except RazorpayError:
+        raise HTTPException(502, "Razorpay could not confirm the payment status") from None
+    if provider_payment.get("id") != body.razorpay_payment_id or provider_payment.get("status") != "captured":
+        raise HTTPException(400, "Razorpay has not confirmed a captured payment.")
+
+    updated = await db.payments.update_one(
+        {"_id": payment["_id"], "status": "pending"},
+        {"$set": {
+            "status": "paid",
+            "razorpay_payment_id": body.razorpay_payment_id,
+            "verified_at": now_utc(),
+        }},
+    )
+    if not updated.modified_count:
+        raise HTTPException(409, "Payment has already been verified.")
+    await log_event(
+        db,
+        event="razorpay_payment_verified",
+        user_id=user["_id"],
+        details={
+            "razorpay_order_id": body.razorpay_order_id,
+            "razorpay_payment_id": body.razorpay_payment_id,
+        },
+    )
+    return {"status": "paid", "payment_id": str(payment["_id"])}
+
+
+@app.post("/api/payments/razorpay/webhook")
+async def razorpay_webhook(
+    request: Request,
+    db: Annotated[Any, Depends(_get_db)],
+) -> JSONResponse:
+    import json
+
     from backend.services.razorpay_service import (
         RazorpayError,
         RazorpayNotConfigured,
         get_razorpay_service,
     )
 
+    raw_body = await request.body()
+    signature = request.headers.get("X-Razorpay-Signature", "")
     try:
         rzp = get_razorpay_service()
-    except RazorpayNotConfigured as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Reminder not found",
-        ) from None
-    result = await reminders_database.reminders.update_one(
-        {
-            "_id": object_id,
-            "user_id": user["_id"],
-            "status": "fired",
-        },
-        {
-            "$set": {
-                "status": "delivered",
-                "delivered_at": datetime.now(timezone.utc),
-            }
-        },
-    )
-    if not result.modified_count:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Reminder not found",
+    except RazorpayNotConfigured:
+        return JSONResponse({"status": "gateway_not_configured"}, status_code=503)
+    try:
+        if not rzp.verify_webhook_signature(raw_body, signature):
+            return JSONResponse({"status": "invalid_signature"}, status_code=400)
+    except RazorpayError:
+        return JSONResponse({"status": "webhook_secret_not_configured"}, status_code=503)
+
+    try:
+        event_data = json.loads(raw_body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JSONResponse({"status": "invalid_json"}, status_code=400)
+    event_id = event_data.get("id")
+    event_type = event_data.get("event")
+    if not event_id or not event_type:
+        return JSONResponse({"status": "missing_fields"}, status_code=400)
+    try:
+        await db.webhook_events.insert_one({
+            "event_id": event_id,
+            "event_type": event_type,
+            "received_at": now_utc(),
+        })
+    except DuplicateKeyError:
+        return JSONResponse({"status": "already_processed"})
+
+    entity = event_data.get("payload", {}).get("payment", {}).get("entity", {})
+    order_id = entity.get("order_id")
+    payment_id = entity.get("id")
+    if order_id and event_type == "payment.captured":
+        await db.payments.update_one(
+            {"razorpay_order_id": order_id, "payment_type": "razorpay"},
+            {"$set": {
+                "status": "paid",
+                "razorpay_payment_id": payment_id,
+                "verified_at": now_utc(),
+            }},
         )
+    elif order_id and event_type == "payment.failed":
+        await db.payments.update_one(
+            {"razorpay_order_id": order_id, "payment_type": "razorpay", "status": "pending"},
+            {"$set": {"status": "failed", "razorpay_payment_id": payment_id}},
+        )
+    elif order_id and event_type == "order.paid":
+        await db.payments.update_one(
+            {"razorpay_order_id": order_id, "payment_type": "razorpay"},
+            {"$set": {"status": "paid", "verified_at": now_utc()}},
+        )
+    return JSONResponse({"status": "ok"})

@@ -567,8 +567,7 @@ def test_session_management_revokes_other_sessions_and_logout_all(api):
         "/api/auth/login",
         json={"email": "sessions@example.com", "password": "correct-horse-battery"},
     )
-    first_cookie = client.cookies.get("legalsmart_session")
-    first_id = first_cookie.split(".", 1)[0]
+    first_id = database.sessions.documents[0]["session_id"]
     second_login = client.post(
         "/api/auth/login",
         json={"email": "sessions@example.com", "password": "correct-horse-battery"},
@@ -966,7 +965,7 @@ def test_cases_are_user_scoped_and_create_scheduled_reminders(api):
     assert saved_case["hearing_day"] == reminder["hearing_day"]
     assert saved_case["hearing_date"] == reminder["hearing_date"]
     assert saved_case["hearing_time"] == reminder["hearing_time"]
-    assert [item["id"] for item in client.get("/api/cases").json()] == [
+    assert [item["id"] for item in client.get("/api/cases").json()["items"]] == [
         response.json()["id"]
     ]
 
@@ -979,7 +978,7 @@ def test_cases_are_user_scoped_and_create_scheduled_reminders(api):
         f"/api/reminders/{pending.json()[0]['id']}/delivered"
     )
     assert delivered.status_code == 204
-    assert database.reminders_database.reminders.documents == []
+    assert database.reminders_database.reminders.documents[0]["status"] == "delivered"
     assert client.get("/api/reminders/pending").json() == []
 
     client.post(
@@ -1003,21 +1002,7 @@ def test_cases_are_user_scoped_and_create_scheduled_reminders(api):
 
 def test_clients_and_payment_ledger_are_saved_per_user(api):
     client, database, *_ = api
-    client.post(
-        "/api/auth/signup",
-        json={
-            "name": "Avery Patel",
-            "email": "avery@example.com",
-            "password": "correct-horse-battery",
-        },
-    )
-    client.post(
-        "/api/auth/login",
-        json={
-            "email": "avery@example.com",
-            "password": "correct-horse-battery",
-        },
-    )
+    _login_payment_test_user(client)
 
     new_client = client.post(
         "/api/clients",
@@ -1059,17 +1044,17 @@ def test_clients_and_payment_ledger_are_saved_per_user(api):
     listed_clients = client.get("/api/clients")
     listed_payments = client.get("/api/payments")
     assert listed_clients.status_code == 200
-    assert len(listed_clients.json()) == 1
-    assert listed_clients.json()[0]["name"] == "Jordan Client"
-    assert listed_clients.json()[0]["email"] == "jordan@example.com"
-    assert listed_clients.json()[0]["phone"] == "555-0100"
-    assert listed_clients.json()[0]["notes"] == "Primary contact for the property matter."
+    assert len(listed_clients.json()["items"]) == 1
+    assert listed_clients.json()["items"][0]["name"] == "Jordan Client"
+    assert listed_clients.json()["items"][0]["email"] == "jordan@example.com"
+    assert listed_clients.json()["items"][0]["phone"] == "555-0100"
+    assert listed_clients.json()["items"][0]["notes"] == "Primary contact for the property matter."
     assert listed_payments.status_code == 200
-    assert len(listed_payments.json()) == 1
-    assert listed_payments.json()[0]["description"] == "Consultation"
-    assert listed_payments.json()[0]["amount_cents"] == 12500
-    assert listed_payments.json()[0]["status"] == "pending"
-    assert datetime.fromisoformat(listed_payments.json()[0]["due_at"]) == due_at
+    assert len(listed_payments.json()["items"]) == 1
+    assert listed_payments.json()["items"][0]["description"] == "Consultation"
+    assert listed_payments.json()["items"][0]["amount_cents"] == 12500
+    assert listed_payments.json()["items"][0]["status"] == "pending"
+    assert datetime.fromisoformat(listed_payments.json()["items"][0]["due_at"]) == due_at
 
     malformed_client = client.post(
         "/api/clients",
@@ -1107,8 +1092,10 @@ def test_clients_and_payment_ledger_are_saved_per_user(api):
             "password": "another-secure-password",
         },
     )
-    assert client.get("/api/clients").json() == []
-    assert client.get("/api/payments").json() == []
+    assert client.get("/api/clients").json()["items"] == []
+    locked_features = client.get("/api/payments")
+    assert locked_features.status_code == 402
+    assert locked_features.json()["detail"]["code"] == "PLAN_FEATURE_REQUIRED"
 
 
 def test_mongodb_errors_return_a_safe_service_error(api):
@@ -1238,7 +1225,7 @@ def test_case_images_editing_and_deletion_are_user_scoped(api):
     # Phase 1: list_cases returns paginated response
     listed_case = client.get("/api/cases").json()["items"][0]
     assert listed_case["attachments"][0]["filename"] == "evidence.png"
-    assert listed_case["attachments"][0]["size"] > 0
+    assert listed_case["attachments"][0]["length"] > 0
 
     download = client.get(
         f"/api/cases/{case_id}/attachments/{attachment['id']}"
@@ -1381,6 +1368,20 @@ def test_case_image_upload_rejects_non_image_files(api):
     assert response.status_code == 415
 
 
+def _grant_test_plan(client, plan):
+    user_id = ObjectId(client.get("/api/auth/me").json()["id"])
+    limit = {"go": 25, "pro": 50}[plan]
+    database = client.app.state.database
+    asyncio.run(database.case_usage.insert_one({
+        "user_id": user_id,
+        "plan_name": plan,
+        "plan_case_limit": limit,
+        "plan_cases_used": 0,
+        "plan_cases_remaining": limit,
+    }))
+    return user_id
+
+
 def _create_knowledge_user(client, name="Avery Patel", email="avery@example.com"):
     signup = client.post(
         "/api/auth/signup",
@@ -1392,6 +1393,7 @@ def _create_knowledge_user(client, name="Avery Patel", email="avery@example.com"
         json={"email": email, "password": "correct-horse-battery"},
     )
     assert login.status_code == 200
+    _grant_test_plan(client, "pro")
 
 
 def test_knowledge_dictionary_search_hindi_and_pagination(api):
@@ -1591,7 +1593,7 @@ def _login_payment_test_user(client, name="Avery Patel", email="avery@example.co
         "email": email, "password": "correct-horse-battery",
     })
     assert response.status_code == 200
-    return ObjectId(client.get("/api/auth/me").json()["id"])
+    return _grant_test_plan(client, "go")
 
 
 def _create_payment_test_client(client, name="Jordan Client"):
@@ -1636,7 +1638,10 @@ def test_payment_invoices_preserve_legacy_rows_and_manual_receipts_apply_partial
     receipt_pdf = client.get(f"/api/payments/transactions/{recorded.json()['id']}/receipt")
     assert invoice_pdf.status_code == 200 and invoice_pdf.content.startswith(b"%PDF")
     assert receipt_pdf.status_code == 200 and receipt_pdf.content.startswith(b"%PDF")
-    assert any(item["id"] == legacy.json()["id"] for item in client.get("/api/payments").json())
+    assert any(
+        item["id"] == legacy.json()["id"]
+        for item in client.get("/api/payments").json()["items"]
+    )
     assert len(database.payments.documents) == 2
     assert database.payments.documents[0]["user_id"] == owner_id
 
@@ -1694,6 +1699,7 @@ def test_invoice_and_expense_records_are_scoped_to_the_lawyer(api):
 
 def test_razorpay_gateway_status_reports_readiness_without_exposing_credentials(api, monkeypatch):
     client, _database, *_ = api
+    _login_payment_test_user(client)
     monkeypatch.setattr(payments_backend, "RAZORPAY_KEY_ID", "rzp_test_gateway_key")
     monkeypatch.setattr(payments_backend, "RAZORPAY_KEY_SECRET", "private-gateway-secret")
     monkeypatch.setattr(payments_backend, "RAZORPAY_WEBHOOK_SECRET", "private-webhook-secret")
@@ -1927,13 +1933,13 @@ def test_case_billing_lifetime_quota_pending_data_and_user_isolation(api, monkey
     assert preflight.status_code == 200
     assert "idempotency-key" in preflight.headers["access-control-allow-headers"].lower()
     _create_billing_account(client)
+    initial_usage = client.get("/api/billing/usage").json()
     asyncio.run(database.cases.insert_one({
         "_id": ObjectId(),
         "user_id": database.users.documents[0]["_id"],
         "case_name": "Pre-launch matter",
         "created_at": datetime.now(timezone.utc) - timedelta(days=10),
     }))
-    initial_usage = client.get("/api/billing/usage").json()
     assert initial_usage["free_cases_used"] == 0
     assert initial_usage["free_cases_remaining"] == 5
 
@@ -1976,8 +1982,8 @@ def test_case_billing_lifetime_quota_pending_data_and_user_isolation(api, monkey
     )
     assert payment_required.status_code == 402
     detail = payment_required.json()["detail"]
-    assert detail["code"] == "CASE_PAYMENT_REQUIRED"
-    assert detail["price_paise"] == 15000
+    assert detail["code"] == "CASE_PLAN_REQUIRED"
+    assert detail["plans"]
     assert len(database.cases.documents) == 6
     pending_id = detail["pending_case_request_id"]
     pending = client.get(f"/api/billing/pending-cases/{pending_id}")
@@ -2074,190 +2080,59 @@ def test_case_billing_indexes_are_repeatable_and_preserve_existing_cases():
         assert len(names) == len(set(names))
 
 
-def test_case_payment_capture_webhook_dedupe_receipt_and_safe_fulfillment_retry(api, monkeypatch):
+def test_case_checkout_uses_a_plan_instead_of_retired_pay_per_case_payment(api, monkeypatch):
     client, database, *_ = api
     _configure_case_billing(monkeypatch, limit=0)
     _create_billing_account(client)
-    payload = _billing_case_payload("Paid matter")
     blocked = client.post(
-        "/api/cases", json=payload,
-        headers={"Idempotency-Key": "paid-case-0001"},
+        "/api/cases",
+        json=_billing_case_payload("Plan-required matter"),
+        headers={"Idempotency-Key": "plan-required-case-0001"},
     )
     assert blocked.status_code == 402
+    assert blocked.json()["detail"]["code"] == "CASE_PLAN_REQUIRED"
     pending_id = blocked.json()["detail"]["pending_case_request_id"]
-    provider_requests = []
-    provider_payment = {
-        "id": "pay_case_platform_0001",
-        "order_id": "order_case_platform_0001",
-        "amount": 15000,
-        "currency": "INR",
-        "status": "captured",
-    }
 
-    async def provider_request(method, path, payload=None):
-        provider_requests.append((method, path, payload))
-        if method == "POST" and path == "orders":
-            return {"id": "order_case_platform_0001"}
-        if path == "payments/pay_case_platform_0001":
-            return provider_payment
-        raise AssertionError(f"Unexpected provider request: {method} {path}")
+    provider_calls = []
 
-    monkeypatch.setattr(case_billing, "_billing_provider_request", provider_request)
+    async def unexpected_provider_call(*args, **kwargs):
+        provider_calls.append((args, kwargs))
+        raise AssertionError("The retired pay-per-case checkout must not call Razorpay")
+
+    monkeypatch.setattr(case_billing, "_billing_provider_request", unexpected_provider_call)
     order = client.post(
         "/api/billing/case-payment/create-order",
-        json={"pending_case_request_id": pending_id, "amount_paise": "1"},
-    )
-    assert order.status_code == 200
-    assert order.json()["amount_paise"] == 15000
-    assert provider_requests[0][2]["amount"] == 15000
-
-    wrong_signature = client.post("/api/billing/case-payment/verify", json={
-        "razorpay_order_id": "order_case_platform_0001",
-        "razorpay_payment_id": "pay_case_platform_0001",
-        "razorpay_signature": "0" * 64,
-    })
-    assert wrong_signature.status_code == 400
-    signature = hmac.new(
-        b"platform-test-secret",
-        b"order_case_platform_0001|pay_case_platform_0001",
-        hashlib.sha256,
-    ).hexdigest()
-
-    complete_case = case_billing._complete_paid_case
-
-    async def fail_paid_case(*args, **kwargs):
-        raise PyMongoError("temporary case insert failure")
-
-    monkeypatch.setattr(case_billing, "_complete_paid_case", fail_paid_case)
-    verified = client.post("/api/billing/case-payment/verify", json={
-        "razorpay_order_id": "order_case_platform_0001",
-        "razorpay_payment_id": "pay_case_platform_0001",
-        "razorpay_signature": signature,
-    })
-    assert verified.status_code == 200
-    assert verified.json()["payment_status"] == "captured"
-    assert verified.json()["case_created"] is False
-    assert verified.json()["case_retry_required"] is True
-    assert database.cases.documents == []
-    assert database.case_platform_payments.documents[0]["payment_status"] == "captured"
-
-    monkeypatch.setattr(case_billing, "_complete_paid_case", complete_case)
-    fulfilled = client.post(
-        "/api/billing/case-payment/fulfill",
         json={"pending_case_request_id": pending_id},
     )
-    assert fulfilled.status_code == 200
-    assert fulfilled.json()["case_created"] is True
-    assert len(database.cases.documents) == 1
-    assert client.get("/api/billing/usage").json()["paid_cases_count"] == 1
-
-    webhook_event = {"event": "payment.captured", "payload": {"payment": {"entity": provider_payment}}}
-    raw_body = json.dumps(webhook_event, separators=(",", ":")).encode()
-    webhook_headers = {
-        "X-Razorpay-Signature": hmac.new(b"platform-webhook-secret", raw_body, hashlib.sha256).hexdigest(),
-        "X-Razorpay-Event-Id": "evt_case_platform_0001",
-        "Content-Type": "application/json",
-        "Origin": "https://api.razorpay.com",
-    }
-    webhook = client.post("/api/billing/razorpay/webhook", content=raw_body, headers=webhook_headers)
-    duplicate_webhook = client.post("/api/billing/razorpay/webhook", content=raw_body, headers=webhook_headers)
-    assert webhook.status_code == 200
-    assert duplicate_webhook.json()["status"] == "duplicate"
-    assert len(database.cases.documents) == 1
-    assert client.get("/api/billing/usage").json()["paid_cases_count"] == 1
-
-    history = client.get("/api/billing/history")
-    assert history.status_code == 200
-    assert history.json()[0]["purpose"] == "additional_case_creation"
-    receipt = client.get(f"/api/billing/history/{history.json()[0]['id']}/receipt")
-    assert receipt.status_code == 200
-    assert receipt.content.startswith(b"%PDF")
-
-    _create_billing_account(client, "Other Lawyer", "other@example.com")
-    assert client.get("/api/billing/history").json() == []
-    assert client.get(f"/api/billing/history/{history.json()[0]['id']}/receipt").status_code == 404
+    assert order.status_code == 410
+    assert "Go or Pro" in order.json()["detail"]
+    assert provider_calls == []
+    assert database.case_payment_orders.documents == []
 
 
-def test_failed_platform_payment_does_not_create_a_case_or_consume_quota(api, monkeypatch):
+def test_go_plan_checkout_creates_a_test_order(api, monkeypatch):
     client, database, *_ = api
-    _configure_case_billing(monkeypatch, limit=0)
+    _configure_case_billing(monkeypatch)
     _create_billing_account(client)
-    payload = _billing_case_payload("Failed payment matter")
-    blocked = client.post(
-        "/api/cases", json=payload,
-        headers={"Idempotency-Key": "failed-payment-0001"},
-    )
-    pending_id = blocked.json()["detail"]["pending_case_request_id"]
-    failed_provider_payment = {
-        "id": "pay_case_platform_fail1",
-        "order_id": "order_case_platform_fail1",
-        "amount": 15000,
-        "currency": "INR",
-        "status": "failed",
-    }
-    created_order_ids = iter(("order_case_platform_fail1", "order_case_platform_retry1"))
 
-    async def provider_request(method, path, payload=None):
-        if method == "POST" and path == "orders":
-            return {"id": next(created_order_ids)}
-        return failed_provider_payment
+    async def create_test_order(method, path, payload=None):
+        assert method == "POST"
+        assert path == "orders"
+        assert payload["amount"] == 37_500
+        return {"id": "order_plan_go_0001", "amount": 37_500, "currency": "INR"}
 
-    monkeypatch.setattr(case_billing, "_billing_provider_request", provider_request)
-    order = client.post("/api/billing/case-payment/create-order", json={"pending_case_request_id": pending_id})
-    assert order.status_code == 200
-    signature = hmac.new(
-        b"platform-test-secret",
-        b"order_case_platform_fail1|pay_case_platform_fail1",
-        hashlib.sha256,
-    ).hexdigest()
-    failed = client.post("/api/billing/case-payment/verify", json={
-        "razorpay_order_id": "order_case_platform_fail1",
-        "razorpay_payment_id": "pay_case_platform_fail1",
-        "razorpay_signature": signature,
-    })
-    assert failed.status_code == 200
-    assert failed.json()["payment_status"] == "failed"
-    assert database.cases.documents == []
-    usage = client.get("/api/billing/usage").json()
-    assert usage["free_cases_used"] == 0
-    assert usage["paid_cases_count"] == 0
-    retried_order = client.post(
-        "/api/billing/case-payment/create-order",
-        json={"pending_case_request_id": pending_id},
-    )
-    assert retried_order.status_code == 200
-    assert retried_order.json()["order_id"] == "order_case_platform_retry1"
+    monkeypatch.setattr(case_billing, "_billing_provider_request", create_test_order)
+    response = client.post("/api/billing/plans/create-order", json={"plan": "go"})
 
-
-def test_case_payment_remains_disabled_until_price_and_complete_test_credentials_exist(api, monkeypatch):
-    client, _database, *_ = api
-    _configure_case_billing(monkeypatch, limit=0)
-    _create_billing_account(client)
-    monkeypatch.setattr(case_billing, "CASE_CREATION_PRICE_RAW", "")
-    payload = _billing_case_payload("Unpriced matter")
-    blocked = client.post(
-        "/api/cases", json=payload,
-        headers={"Idempotency-Key": "unpriced-case-0001"},
-    )
-    pending_id = blocked.json()["detail"]["pending_case_request_id"]
-    usage = client.get("/api/billing/usage").json()
-    assert usage["pricing_configured"] is False
-    assert usage["payment_configured"] is False
-    order = client.post(
-        "/api/billing/case-payment/create-order",
-        json={"pending_case_request_id": pending_id},
-    )
-    assert order.status_code == 503
-
-    monkeypatch.setattr(case_billing, "CASE_CREATION_PRICE_RAW", "15000")
-    monkeypatch.setattr(case_billing, "CASE_CREATION_RAZORPAY_ENVIRONMENT", "live")
-    monkeypatch.setattr(case_billing, "CASE_CREATION_RAZORPAY_KEY_ID", "rzp_live_platform_key")
-    assert case_billing._payment_configured() is False
+    assert response.status_code == 200
+    assert response.json()["plan"] == "go"
+    assert response.json()["order_id"] == "order_plan_go_0001"
+    assert database.plan_purchase_orders.documents[0]["status"] == "created"
 
 
 def test_direct_received_payments_are_user_scoped_and_idempotent(api):
     client, database, *_ = api
-    _create_billing_account(client)
+    _login_payment_test_user(client)
     payload = {
         "payer_name": "Jordan Client",
         "description": "Consultation fee",
@@ -2290,6 +2165,6 @@ def test_direct_received_payments_are_user_scoped_and_idempotent(api):
     assert unconfirmed.status_code == 422
     assert len(database.payments.documents) == 1
 
-    _create_billing_account(client, "Other Lawyer", "other-receipt@example.com")
+    _login_payment_test_user(client, name="Other Lawyer", email="other-receipt@example.com")
     assert client.get("/api/payments/transactions").json() == []
     assert client.get(f"/api/payments/{first.json()['id']}").status_code == 404

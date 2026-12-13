@@ -89,6 +89,19 @@ class ManualPaymentCreate(PaymentModel):
         return self
 
 
+class LegacyRazorpayOrderCreate(PaymentModel):
+    amount_paise: int = Field(gt=0, le=100_000_000)
+    currency: str = Field(default="INR", pattern=r"^[A-Z]{3}$")
+    description: str = Field(min_length=1, max_length=160)
+    case_id: str | None = None
+    client_id: str | None = None
+
+    @field_validator("description")
+    @classmethod
+    def trim_description(cls, value: str) -> str:
+        return value.strip()
+
+
 class ReceivedPaymentCreate(PaymentModel):
     payer_name: str = Field(min_length=1, max_length=160)
     description: str = Field(min_length=1, max_length=300)
@@ -979,6 +992,78 @@ def create_payments_router(
         )
         await _record_audit(database, user["_id"], "invoice_payment_link_created", object_id, {"expires_at": expiry.isoformat()})
         return {"url": f"{PUBLIC_APP_URL}/pay/{token}", "expires_at": expiry, "invoice_number": invoice["invoice_number"]}
+
+    @protected_router.post("/api/payments/razorpay/create-order", status_code=status.HTTP_201_CREATED)
+    async def create_legacy_payment_order(
+        body: LegacyRazorpayOrderCreate,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        if body.case_id:
+            case_id = _object_id(body.case_id)
+            if not await database.cases.find_one({"_id": case_id, "user_id": user["_id"]}):
+                raise HTTPException(status_code=404, detail="Case not found")
+        else:
+            case_id = None
+        if body.client_id:
+            client_id = _object_id(body.client_id)
+            if not await database.clients.find_one({
+                "_id": client_id,
+                "user_id": user["_id"],
+                "deleted_at": None,
+            }):
+                raise HTTPException(status_code=404, detail="Client not found")
+        else:
+            client_id = None
+
+        from backend.services.razorpay_service import (
+            RazorpayError,
+            RazorpayNotConfigured,
+            get_razorpay_service,
+        )
+        try:
+            gateway = get_razorpay_service()
+        except RazorpayNotConfigured:
+            raise HTTPException(
+                status_code=503,
+                detail="Payment gateway is not configured. Contact support.",
+            ) from None
+
+        internal_ref = secrets.token_hex(8)
+        try:
+            order = gateway.create_order(
+                amount_paise=body.amount_paise,
+                currency=body.currency,
+                receipt=f"LS-{internal_ref}",
+                notes={"user_id": str(user["_id"]), **({"case_id": str(case_id)} if case_id else {})},
+            )
+        except RazorpayError:
+            raise HTTPException(status_code=502, detail="Razorpay could not create the payment order") from None
+
+        payment = {
+            "user_id": user["_id"],
+            "case_id": case_id,
+            "client_id": client_id,
+            "description": body.description,
+            "amount_cents": body.amount_paise,
+            "currency": body.currency,
+            "status": "pending",
+            "payment_type": "razorpay",
+            "razorpay_order_id": order["id"],
+            "razorpay_payment_id": None,
+            "internal_ref": internal_ref,
+            "created_at": _now(),
+            "verified_at": None,
+        }
+        result = await database.payments.insert_one(payment)
+        return {
+            "payment_id": str(result.inserted_id),
+            "razorpay_order_id": order["id"],
+            "razorpay_key_id": RAZORPAY_KEY_ID,
+            "amount_paise": body.amount_paise,
+            "currency": body.currency,
+            "description": body.description,
+        }
 
     @protected_router.post("/api/payments/{invoice_id}/create-order")
     @protected_router.post("/api/payments/invoices/{invoice_id}/create-order")
