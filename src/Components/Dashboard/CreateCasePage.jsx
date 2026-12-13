@@ -179,6 +179,20 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
               placeholder="e.g. 2026-CV-00123"
             />
           </label>
+          {/* Court name */}
+          <label className="workspace-field">
+            <span>Court name <small>Optional</small></span>
+            <input
+              autoComplete="off"
+              defaultValue={caseItem?.court_name || ''}
+              maxLength={160}
+              name="court-name"
+              placeholder="e.g. District Court"
+            />
+          </label>
+        </div>
+
+        <div className="form-field-row">
           {/* Case type */}
           <label className="workspace-field">
             <span>Case type</span>
@@ -191,6 +205,15 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
               <option value="labor">Labor</option>
               <option value="consumer">Consumer</option>
               <option value="other">Other</option>
+            </select>
+          </label>
+          {/* Case status */}
+          <label className="workspace-field">
+            <span>Case status</span>
+            <select defaultValue={caseItem?.status || 'active'} name="status" required>
+              <option value="active">Active</option>
+              <option value="pending">Pending</option>
+              <option value="closed">Closed</option>
             </select>
           </label>
         </div>
@@ -235,29 +258,6 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
             />
           )}
         </label>
-
-        <div className="form-field-row">
-          {/* Court name */}
-          <label className="workspace-field">
-            <span>Court name <small>Optional</small></span>
-            <input
-              autoComplete="off"
-              defaultValue={caseItem?.court_name || ''}
-              maxLength={160}
-              name="court-name"
-              placeholder="e.g. District Court"
-            />
-          </label>
-          {/* Case status */}
-          <label className="workspace-field">
-            <span>Case status</span>
-            <select defaultValue={caseItem?.status || 'active'} name="status" required>
-              <option value="active">Active</option>
-              <option value="pending">Pending</option>
-              <option value="closed">Closed</option>
-            </select>
-          </label>
-        </div>
 
         {/* Hearing date — stored in the existing timezone-aware hearing field */}
         <div className="form-field-row">

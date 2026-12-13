@@ -1,0 +1,5 @@
+@layer theme, base, components, utilities;
+
+/* Keep Tailwind utilities without its reset so existing component styles stay intact. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);

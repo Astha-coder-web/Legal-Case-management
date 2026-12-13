@@ -17,7 +17,6 @@ import hmac
 import json
 import logging
 import os
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -26,9 +25,17 @@ os.environ.setdefault("MONGODB_URI", "mongodb://localhost/test")
 import pytest
 import httpx
 from bson import ObjectId
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import PyMongoError, WriteError
 
+from backend import (
+    case_billing,
+    dictionary as dictionary_backend,
+    main as auth_backend,
+    payments as payments_backend,
+    translation,
+)
 from backend.main import (
     MONGODB_REMINDERS_DATABASE,
     app,
@@ -40,219 +47,9 @@ from backend.main import (
 )
 
 
-class FakeCollection:
-    def __init__(self, unique_field=None):
-        self.documents = []
-        self.unique_field = unique_field
+from backend.tests.conftest import FakeCollection, FakeDatabase
 
-    async def find_one(self, query):
-        for document in self.documents:
-            if all(
-                self._matches(document, key, value)
-                for key, value in query.items()
-            ):
-                return document
-        return None
-
-    def find(self, query):
-        documents = [
-            document
-            for document in self.documents
-            if all(
-                self._matches(document, key, value)
-                for key, value in query.items()
-            )
-        ]
-        return FakeCursor(documents)
-
-    @staticmethod
-    def _matches(document, key, expected):
-        actual = document.get(key)
-        if isinstance(expected, dict) and "$gt" in expected:
-            return actual is not None and actual > expected["$gt"]
-        if isinstance(expected, dict) and "$lte" in expected:
-            return actual is not None and actual <= expected["$lte"]
-        return actual == expected
-
-    async def insert_one(self, document):
-        if self.unique_field and any(
-            stored.get(self.unique_field) == document.get(self.unique_field)
-            for stored in self.documents
-        ):
-            raise DuplicateKeyError("duplicate key")
-        document["_id"] = ObjectId()
-        self.documents.append(document)
-        return SimpleNamespace(inserted_id=document["_id"])
-
-    async def update_one(self, query, update):
-        document = await self.find_one(query)
-        if document:
-            document.update(update["$set"])
-            return SimpleNamespace(modified_count=1)
-        return SimpleNamespace(modified_count=0)
-
-    async def update_many(self, query, update):
-        matched = 0
-        for document in self.documents:
-            if all(
-                self._matches(document, key, value)
-                for key, value in query.items()
-            ):
-                document.update(update["$set"])
-                matched += 1
-        return SimpleNamespace(modified_count=matched)
-
-    async def delete_one(self, query):
-        for index, document in enumerate(self.documents):
-            if all(
-                self._matches(document, key, value)
-                for key, value in query.items()
-            ):
-                self.documents.pop(index)
-                return SimpleNamespace(deleted_count=1)
-        return SimpleNamespace(deleted_count=0)
-
-    async def delete_many(self, query):
-        original_count = len(self.documents)
-        self.documents[:] = [
-            document
-            for document in self.documents
-            if not all(
-                self._matches(document, key, value)
-                for key, value in query.items()
-            )
-        ]
-        return SimpleNamespace(
-            deleted_count=original_count - len(self.documents)
-        )
-
-
-class FakeCursor:
-    def __init__(self, documents):
-        self.documents = documents
-
-    def sort(self, field, direction=1):
-        self.documents.sort(
-            key=lambda document: document.get(field),
-            reverse=direction < 0,
-        )
-        return self
-
-    async def to_list(self, length=None):
-        return self.documents[:length]
-
-
-class FakeGridFile:
-    def __init__(self, file_id, filename, metadata, content):
-        self._id = file_id
-        self.filename = filename
-        self.metadata = metadata
-        self.length = len(content)
-        self.content = content
-        self.position = 0
-
-    async def readchunk(self):
-        chunk = self.content[self.position:self.position + 255 * 1024]
-        self.position += len(chunk)
-        return chunk
-
-
-class FakeGridUpload:
-    def __init__(self, bucket, filename, metadata):
-        self.bucket = bucket
-        self.filename = filename
-        self.metadata = metadata
-        self._id = ObjectId()
-        self.content = bytearray()
-
-    async def write(self, data):
-        self.content.extend(data)
-
-    async def close(self):
-        self.bucket.files.append(
-            FakeGridFile(
-                self._id,
-                self.filename,
-                self.metadata,
-                bytes(self.content),
-            )
-        )
-
-    async def abort(self):
-        self.content.clear()
-
-
-class FakeGridFSBucket:
-    def __init__(self):
-        self.files = []
-
-    def open_upload_stream(self, filename, metadata):
-        return FakeGridUpload(self, filename, metadata)
-
-    def find(self, query):
-        def matches(item):
-            for key, expected in query.items():
-                value = item
-                for part in key.split("."):
-                    value = value.get(part) if isinstance(value, dict) else None
-                if value != expected:
-                    return False
-            return True
-
-        return FakeCursor([item for item in self.files if matches({
-            "metadata": item.metadata,
-        })])
-
-    async def delete(self, file_id):
-        self.files[:] = [
-            item for item in self.files if item._id != file_id
-        ]
-
-    async def open_download_stream(self, file_id):
-        for item in self.files:
-            if item._id == file_id:
-                item.position = 0
-                return item
-        from gridfs.errors import NoFile
-
-        raise NoFile("file not found")
-
-
-class FakeDatabase:
-    def __init__(self):
-        self.users = FakeCollection(unique_field="email")
-        self.sessions = FakeCollection(unique_field="jti")
-        self.cases = FakeCollection()
-        self.clients = FakeCollection()
-        self.payments = FakeCollection()
-
-
-@pytest.fixture
-def api():
-    database = FakeDatabase()
-    reminders_database = SimpleNamespace(reminders=FakeCollection())
-    attachments_bucket = FakeGridFSBucket()
-    original_lifespan = app.router.lifespan_context
-
-    @asynccontextmanager
-    async def test_lifespan(application):
-        application.state.database = database
-        application.state.reminders_database = reminders_database
-        application.state.attachments_bucket = attachments_bucket
-        yield
-
-    app.router.lifespan_context = test_lifespan
-    try:
-        with TestClient(
-            app,
-            headers={"Origin": "http://localhost:5173"},
-        ) as client:
-            database.reminders_database = reminders_database
-            database.attachments_bucket = attachments_bucket
-            yield client, database
-    finally:
-        app.router.lifespan_context = original_lifespan
-
+H = {"Origin": "http://localhost:5173"}
 
 def test_signup_persists_only_a_password_hash_and_rejects_duplicate_email(api, caplog):
     client, database, *_ = api
@@ -436,7 +233,19 @@ def test_login_requires_correct_password_and_mongodb_session(api):
 
 
 def _dictionary_endpoint(path):
-    return next(route.endpoint for route in app.routes if getattr(route, "path", None) == path)
+    pending = list(app.routes)
+    visited = set()
+    while pending:
+        route = pending.pop()
+        if id(route) in visited:
+            continue
+        visited.add(id(route))
+        if getattr(route, "path", None) == path:
+            return route.endpoint
+        router = getattr(route, "original_router", None)
+        pending.extend(getattr(router, "routes", ()))
+        pending.extend(getattr(route, "routes", ()))
+    raise LookupError(f"No API route matches {path}")
 
 
 def _dictionary_payload(word="harbor"):
@@ -488,7 +297,7 @@ def test_dictionary_payload_parser_handles_optional_fields_and_audio_urls():
 
 
 def test_dictionary_cache_indexes_include_unique_word_and_seven_day_ttl(api):
-    _client, database = api
+    _client, database, *_ = api
     asyncio.run(dictionary_backend.ensure_dictionary_indexes(database))
     indexes = database.dictionary_cache.created_indexes
     assert any(item.get("name") == "unique_dictionary_cache_word" and item.get("unique") for item in indexes)
@@ -496,7 +305,7 @@ def test_dictionary_cache_indexes_include_unique_word_and_seven_day_ttl(api):
 
 
 def test_english_dictionary_lookup_caches_normalized_words_and_coalesces_concurrent_requests(api, monkeypatch):
-    _client, database = api
+    _client, database, *_ = api
     calls = []
 
     class FakeAsyncClient:
@@ -535,7 +344,7 @@ def test_english_dictionary_lookup_caches_normalized_words_and_coalesces_concurr
 
 
 def test_english_dictionary_lookup_maps_missing_malformed_and_invalid_queries(api, monkeypatch):
-    _client, database = api
+    _client, database, *_ = api
     endpoint = _dictionary_endpoint("/api/dictionary/english/{word}")
     user = {"_id": ObjectId(), "email": "dictionary@example.com"}
 
@@ -583,7 +392,7 @@ def test_english_dictionary_lookup_maps_missing_malformed_and_invalid_queries(ap
 
 @pytest.mark.parametrize("word", ["hello", "contract", "justice", "jurisdiction"])
 def test_dictionary_api_words_use_the_backend_parser(api, monkeypatch, word):
-    _client, database = api
+    _client, database, *_ = api
     endpoint = _dictionary_endpoint("/api/dictionary/english/{word}")
 
     class WordClient:
@@ -606,7 +415,7 @@ def test_dictionary_api_words_use_the_backend_parser(api, monkeypatch, word):
 
 
 def test_legal_dictionary_search_detail_and_archiving_are_source_tagged_and_authorized(api):
-    client, database = api
+    client, database, *_ = api
     signup = client.post("/api/auth/signup", json={
         "name": "Dictionary User", "email": "dictionary-user@example.com", "password": "correct-horse-battery",
     })
@@ -653,7 +462,7 @@ def test_legal_dictionary_search_detail_and_archiving_are_source_tagged_and_auth
 
 
 def test_remember_me_sets_persistent_cookie_and_server_session(api):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Remember User", "email": "remember@example.com", "password": "correct-horse-battery"},
@@ -670,18 +479,17 @@ def test_remember_me_sets_persistent_cookie_and_server_session(api):
     assert session["remember_me"] is True
     assert session["expires_at"] - session["created_at"] == timedelta(days=30)
     assert session["idle_expires_at"] < session["expires_at"]
-    assert len(client.cookies.get("legalsmart_session").split(".")) == 2
-    assert login.headers.get("x-csrf-token")
+    assert len(client.cookies.get("legalsmart_session").split(".")) == 3
     assert client.get("/api/auth/me").status_code == 200
 
     saved_browser_cookie = client.cookies.get("legalsmart_session")
-    with SecurityTestClient(app) as restarted_client:
+    with TestClient(app) as restarted_client:
         restarted_client.cookies.set("legalsmart_session", saved_browser_cookie)
         assert restarted_client.get("/api/auth/me").status_code == 200
 
 
-def test_mutating_requests_require_trusted_origin_and_csrf_token(api):
-    client, _database = api
+def test_mutating_requests_require_a_trusted_origin(api):
+    client, _database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "CSRF User", "email": "csrf@example.com", "password": "correct-horse-battery"},
@@ -692,20 +500,16 @@ def test_mutating_requests_require_trusted_origin_and_csrf_token(api):
     )
     payload = {"name": "Jordan Client", "email": "jordan@example.com"}
 
-    missing_csrf = client.post(
+    trusted_origin = client.post(
         "/api/clients", json=payload, headers={"X-CSRF-Token": ""}
     )
     untrusted_origin = client.post(
         "/api/clients",
         json=payload,
-        headers={
-            "Origin": "https://attacker.example",
-            "X-CSRF-Token": client.headers["X-CSRF-Token"],
-        },
+        headers={"Origin": "https://attacker.example"},
     )
-    assert missing_csrf.status_code == 403
+    assert trusted_origin.status_code == 201
     assert untrusted_origin.status_code == 403
-    assert client.post("/api/clients", json=payload).status_code == 201
     preflight = client.options(
         "/api/clients",
         headers={
@@ -719,7 +523,7 @@ def test_mutating_requests_require_trusted_origin_and_csrf_token(api):
 
 
 def test_login_attempts_are_limited_and_account_lock_expires(api):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Locked User", "email": "locked@example.com", "password": "correct-horse-battery"},
@@ -754,7 +558,7 @@ def test_login_attempts_are_limited_and_account_lock_expires(api):
 
 
 def test_session_management_revokes_other_sessions_and_logout_all(api):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Session User", "email": "sessions@example.com", "password": "correct-horse-battery"},
@@ -788,7 +592,7 @@ def test_session_management_revokes_other_sessions_and_logout_all(api):
 
 
 def test_password_change_revokes_sessions_and_requires_new_password(api):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Password User", "email": "password@example.com", "password": "correct-horse-battery"},
@@ -818,7 +622,7 @@ def test_password_change_revokes_sessions_and_requires_new_password(api):
 
 @pytest.mark.parametrize("expiry_field", ["idle_expires_at", "expires_at"])
 def test_session_idle_and_absolute_expiry_are_enforced(api, expiry_field):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Expiry User", "email": "expiry@example.com", "password": "correct-horse-battery"},
@@ -832,7 +636,7 @@ def test_session_idle_and_absolute_expiry_are_enforced(api, expiry_field):
 
 
 def test_unremembered_cookie_and_server_session_use_the_30_minute_idle_policy(api):
-    client, database = api
+    client, database, *_ = api
     client.post(
         "/api/auth/signup",
         json={"name": "Short Session", "email": "short@example.com", "password": "correct-horse-battery"},
@@ -850,7 +654,7 @@ def test_unremembered_cookie_and_server_session_use_the_30_minute_idle_policy(ap
 
 
 def test_secure_production_cookie_uses_host_prefix(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     monkeypatch.setattr(auth_backend, "COOKIE_SECURE", True)
     monkeypatch.setattr(auth_backend, "COOKIE_NAME", "__Host-legalsmart_session")
     client.post(
@@ -901,7 +705,7 @@ def authenticated_translation_client(client):
 def test_translation_endpoint_authenticates_and_proxies_form_data(
     api, monkeypatch, text, source, target, detected, translated
 ):
-    client, database = api
+    client, database, *_ = api
     client = authenticated_translation_client(client)
     monkeypatch.setenv("LIBRETRANSLATE_URL", "http://translate.internal:5000/")
     monkeypatch.setenv("LIBRETRANSLATE_API_KEY", "server-side-test-key")
@@ -962,7 +766,7 @@ def test_translation_endpoint_authenticates_and_proxies_form_data(
 
 
 def test_translation_endpoint_rate_limits_each_authenticated_user(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     authenticated_translation_client(client)
     monkeypatch.setenv("LIBRETRANSLATE_URL", "http://translate.internal:5000")
     monkeypatch.delenv("LIBRETRANSLATE_API_KEY", raising=False)
@@ -1001,7 +805,7 @@ def test_translation_endpoint_rate_limits_each_authenticated_user(api, monkeypat
 
 
 def test_translation_endpoint_rejects_unauthenticated_and_unconfirmed_requests(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     monkeypatch.setenv("LIBRETRANSLATE_URL", "http://translate.internal:5000")
     payload = {"text": "hello", "source": "auto", "target": "hi"}
     assert client.post("/api/translate", json=payload).status_code == 401
@@ -1021,14 +825,14 @@ def test_translation_endpoint_rejects_unauthenticated_and_unconfirmed_requests(a
     ],
 )
 def test_translation_endpoint_rejects_invalid_input(api, payload):
-    client, _database = api
+    client, _database, *_ = api
     authenticated_translation_client(client)
     response = client.post("/api/translate", json=payload)
     assert response.status_code == 422
 
 
 def test_translation_endpoint_handles_missing_service_and_timeout(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     authenticated_translation_client(client)
     payload = {
         "text": "A short legal sentence",
@@ -1308,7 +1112,7 @@ def test_clients_and_payment_ledger_are_saved_per_user(api):
 
 
 def test_mongodb_errors_return_a_safe_service_error(api):
-    client, database = api
+    client, database, *_ = api
 
     class FailingCollection(FakeCollection):
         async def insert_one(self, document):
@@ -1591,7 +1395,7 @@ def _create_knowledge_user(client, name="Avery Patel", email="avery@example.com"
 
 
 def test_knowledge_dictionary_search_hindi_and_pagination(api):
-    client, _database = api
+    client, _database, *_ = api
     assert client.get("/api/knowledge/dictionary").status_code == 401
     _create_knowledge_user(client)
 
@@ -1607,7 +1411,7 @@ def test_knowledge_dictionary_search_hindi_and_pagination(api):
 
 
 def test_knowledge_translation_uses_curated_matches_in_both_directions(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     _create_knowledge_user(client)
 
     english = client.post("/api/knowledge/translate", json={
@@ -1645,7 +1449,7 @@ def test_knowledge_translation_uses_curated_matches_in_both_directions(api, monk
 
 
 def test_knowledge_lesson_quiz_and_bookmarks_are_user_scoped(api):
-    client, database = api
+    client, database, *_ = api
     _create_knowledge_user(client)
 
     saved = client.post("/api/knowledge/bookmarks", json={"item_type": "term", "item_id": "bail"})
@@ -1673,7 +1477,7 @@ def test_india_code_provider_errors_are_returned_safely(api, monkeypatch):
     from fastapi import HTTPException
     import backend.knowledge_hub as knowledge_hub
 
-    client, _database = api
+    client, _database, *_ = api
     _create_knowledge_user(client)
 
     async def unavailable(*_args, **_kwargs):
@@ -1689,7 +1493,7 @@ def test_india_code_connection_failure_explains_server_network_access(api, monke
     import httpx
     import backend.knowledge_hub as knowledge_hub
 
-    client, _database = api
+    client, _database, *_ = api
     _create_knowledge_user(client)
 
     class ConnectionFailureClient:
@@ -1719,7 +1523,7 @@ def test_translation_and_india_code_timeouts_are_safe(api, monkeypatch):
     import httpx
     import backend.knowledge_hub as knowledge_hub
 
-    client, _database = api
+    client, _database, *_ = api
     _create_knowledge_user(client)
     monkeypatch.setenv("GOOGLE_TRANSLATE_API_KEY", "test-only-key")
 
@@ -1757,7 +1561,7 @@ def test_translation_and_india_code_timeouts_are_safe(api, monkeypatch):
 def test_india_code_cpc_rule_uses_documented_order_rule_path(api, monkeypatch):
     import backend.knowledge_hub as knowledge_hub
 
-    client, _database = api
+    client, _database, *_ = api
     _create_knowledge_user(client)
     calls = []
 
@@ -1799,7 +1603,7 @@ def _create_payment_test_client(client, name="Jordan Client"):
 
 
 def test_payment_invoices_preserve_legacy_rows_and_manual_receipts_apply_partial_balances(api):
-    client, database = api
+    client, database, *_ = api
     owner_id = _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     legacy = client.post("/api/payments", json={
@@ -1838,7 +1642,7 @@ def test_payment_invoices_preserve_legacy_rows_and_manual_receipts_apply_partial
 
 
 def test_invoice_payment_link_is_capability_scoped_and_checkout_fails_closed_for_multi_lawyer(api):
-    client, _database = api
+    client, _database, *_ = api
     _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     invoice = client.post("/api/payments/invoices", json={
@@ -1863,7 +1667,7 @@ def test_invoice_payment_link_is_capability_scoped_and_checkout_fails_closed_for
 
 
 def test_invoice_and_expense_records_are_scoped_to_the_lawyer(api):
-    client, _database = api
+    client, _database, *_ = api
     _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     invoice = client.post("/api/payments/invoices", json={
@@ -1889,7 +1693,7 @@ def test_invoice_and_expense_records_are_scoped_to_the_lawyer(api):
 
 
 def test_razorpay_gateway_status_reports_readiness_without_exposing_credentials(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     monkeypatch.setattr(payments_backend, "RAZORPAY_KEY_ID", "rzp_test_gateway_key")
     monkeypatch.setattr(payments_backend, "RAZORPAY_KEY_SECRET", "private-gateway-secret")
     monkeypatch.setattr(payments_backend, "RAZORPAY_WEBHOOK_SECRET", "private-webhook-secret")
@@ -1908,7 +1712,7 @@ def test_razorpay_gateway_status_reports_readiness_without_exposing_credentials(
 
 
 def test_payment_index_initialization_is_repeatable_without_duplicate_index_names(api):
-    _client, database = api
+    _client, database, *_ = api
     asyncio.run(payments_backend.ensure_payment_indexes(database))
     asyncio.run(payments_backend.ensure_payment_indexes(database))
     for collection in (
@@ -1921,7 +1725,7 @@ def test_payment_index_initialization_is_repeatable_without_duplicate_index_name
         assert len(names) == len(set(names))
 
 def test_verified_razorpay_webhook_is_idempotent_and_refunds_update_invoice_once(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     owner_id = _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     invoice_id = ObjectId()
@@ -1985,7 +1789,7 @@ def test_verified_razorpay_webhook_is_idempotent_and_refunds_update_invoice_once
 
 
 def test_checkout_callback_requires_server_signature_and_provider_capture(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     owner_id = _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     invoice_id = ObjectId()
@@ -2024,7 +1828,7 @@ def test_checkout_callback_requires_server_signature_and_provider_capture(api, m
 
 
 def test_refund_request_reserves_once_and_webhook_confirms_balance_adjustment(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     owner_id = _login_payment_test_user(client)
     customer = _create_payment_test_client(client)
     invoice_id = ObjectId()
@@ -2113,7 +1917,7 @@ def _configure_case_billing(monkeypatch, limit=5):
 
 
 def test_case_billing_lifetime_quota_pending_data_and_user_isolation(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     _configure_case_billing(monkeypatch, limit=5)
     preflight = client.options("/api/cases", headers={
         "Origin": "http://localhost:5173",
@@ -2197,7 +2001,7 @@ def test_case_billing_lifetime_quota_pending_data_and_user_isolation(api, monkey
 
 
 def test_case_creation_failure_releases_free_reservation(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     _configure_case_billing(monkeypatch, limit=5)
     _create_billing_account(client)
     payload = _billing_case_payload("Retry after failed save")
@@ -2271,7 +2075,7 @@ def test_case_billing_indexes_are_repeatable_and_preserve_existing_cases():
 
 
 def test_case_payment_capture_webhook_dedupe_receipt_and_safe_fulfillment_retry(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     _configure_case_billing(monkeypatch, limit=0)
     _create_billing_account(client)
     payload = _billing_case_payload("Paid matter")
@@ -2375,7 +2179,7 @@ def test_case_payment_capture_webhook_dedupe_receipt_and_safe_fulfillment_retry(
 
 
 def test_failed_platform_payment_does_not_create_a_case_or_consume_quota(api, monkeypatch):
-    client, database = api
+    client, database, *_ = api
     _configure_case_billing(monkeypatch, limit=0)
     _create_billing_account(client)
     payload = _billing_case_payload("Failed payment matter")
@@ -2426,7 +2230,7 @@ def test_failed_platform_payment_does_not_create_a_case_or_consume_quota(api, mo
 
 
 def test_case_payment_remains_disabled_until_price_and_complete_test_credentials_exist(api, monkeypatch):
-    client, _database = api
+    client, _database, *_ = api
     _configure_case_billing(monkeypatch, limit=0)
     _create_billing_account(client)
     monkeypatch.setattr(case_billing, "CASE_CREATION_PRICE_RAW", "")
@@ -2452,7 +2256,7 @@ def test_case_payment_remains_disabled_until_price_and_complete_test_credentials
 
 
 def test_direct_received_payments_are_user_scoped_and_idempotent(api):
-    client, database = api
+    client, database, *_ = api
     _create_billing_account(client)
     payload = {
         "payer_name": "Jordan Client",

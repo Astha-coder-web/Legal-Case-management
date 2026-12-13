@@ -4,34 +4,61 @@ LegalSmart is a React/Vite frontend with a FastAPI authentication API backed by 
 
 ## Local setup
 
-Requirements: Node.js, Python 3.11+, and a reachable MongoDB instance (local MongoDB or MongoDB Atlas).
+Requirements: Node.js 22.12+ (or 20.19+), Python 3.11+, and a reachable MongoDB instance (local MongoDB or MongoDB Atlas).
 
-1. Configure the API environment:
+1. Create a Python environment and install the backend dependencies from the repository root:
+
+   ```powershell
+   py -3.11 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+   ```
+
+   On macOS or Linux, use `python3.11 -m venv .venv` and `./.venv/bin/python -m pip install -r backend/requirements-dev.txt`.
+
+2. Configure the API environment:
 
    ```powershell
    Copy-Item backend\.env.example backend\.env
    ```
 
-   Edit `backend\.env` and set `MONGODB_URI` to your MongoDB connection string. Set `MONGODB_DATABASE=LegalCases` for accounts, cases, clients, and payments, and `MONGODB_REMINDERS_DATABASE=AllRemainders` for the pending notification queue. Local HTTP development uses a non-Secure cookie name so the browser can accept it. In production set `APP_ENV=production`, `AUTH_COOKIE_SECURE=true`, and `FRONTEND_ORIGINS` to the exact HTTPS origins served by the frontend. Production uses a `__Host-` session cookie that requires HTTPS.
+   Edit `backend\.env` and set `MONGODB_URI` to your MongoDB connection string. Set `MONGODB_DATABASE=LegalCases` for accounts, cases, clients, and payments, and `MONGODB_REMINDERS_DATABASE=AllRemainders` for the pending notification queue. Generate a private `JWT_SECRET` of at least 32 characters; for example, run `py -c "import secrets; print(secrets.token_urlsafe(48))"` and paste the result into `backend\.env`. The example keeps this value blank so the API cannot start with a known placeholder secret.
 
    LegalSmart adds source-linked `knowledge_terms`, `knowledge_lessons`, `knowledge_bookmarks`, `knowledge_progress`, and `knowledge_usage` collections to `LegalCases`. Startup creates indexes and seeds only missing curated terms and lessons; it does not overwrite existing records or remove any database data. Set `LIBRETRANSLATE_URL` to the private LibreTranslate service address (the local default is `http://localhost:5000`). `LIBRETRANSLATE_API_KEY` is optional and should be set only if that service requires a key. `GOOGLE_TRANSLATE_API_KEY` is not used by PDF translation; it remains available only for the separate legacy knowledge dictionary fallback.
 
-2. Install the frontend dependencies once if needed, then start all services from the project root:
+3. Install the locked frontend dependencies and start the app from the project root:
 
    ```powershell
-   npm install
+   npm ci
    npm run dev
    ```
 
-   The FastAPI backend already runs from `D:\LegalCase\.venv`, and LibreTranslate runs from `D:\LibreTranslate\.venv`; the launcher calls both environments directly. It does not activate either environment or install Python packages. This starts LibreTranslate on port 5000, FastAPI on port 8000, then Vite on port 5173 after both APIs are ready. Vite proxies `/api` to FastAPI. Press Ctrl+C to stop the services started by this command. If a port is already serving the expected LegalSmart service, the launcher reuses it; if another process owns the port, startup stops and reports the service, port, and process ID. To use a different API URL, set `VITE_API_URL` in a frontend `.env` file.
+   The launcher uses the repository's `.venv` when available, then a system Python fallback. It starts FastAPI on port 8000 and Vite on port 5173; Vite proxies `/api` to FastAPI. If LibreTranslate is installed in `.venv` or is already running on port 5000, the launcher also starts or reuses it. Translation features need a configured LibreTranslate service; the rest of the app can run without it. Press Ctrl+C to stop services started by this command. If a port is already serving the expected LegalSmart service, the launcher reuses it; if another process owns a required port, startup reports the service, port, and process ID. Set `LEGALSMART_PYTHON` or `LEGALSMART_LIBRETRANSLATE_EXECUTABLE` to use a specific executable.
 
-   In PowerShell installations where the execution policy blocks `npm.ps1`, use `npm.cmd run dev` for the same command.
+   If frontend Firebase or Razorpay checkout is enabled locally, copy `.env.example` to `.env` and fill only the public `VITE_*` values. Leave `VITE_API_BASE_URL` blank so the Vite proxy is used.
+
+   In PowerShell installations where the execution policy blocks `npm.ps1`, use `npm.cmd ci` and `npm.cmd run dev`.
+
+## Deployment: Vercel and Render
+
+The repository includes `vercel.json` for the Vite build and React Router deep links, plus `render.yaml` for the FastAPI service. Deploy from the repository root. Vercel builds with `npm run build` and serves `dist`; Render installs `backend/requirements.txt`, runs Uvicorn on the platform-provided `$PORT`, and checks `/api/health`.
+
+1. Create the Render Blueprint from `render.yaml`. In the Render environment settings, provide the MongoDB Atlas URI, the exact frontend origin, and the public frontend/backend URLs. Keep `MONGODB_DATABASE=LegalCases` and `MONGODB_REMINDERS_DATABASE=AllRemainders`. The blueprint generates a private JWT secret. In MongoDB Atlas, allow the Render service to connect and grant its database user access only to the required database.
+2. Add a custom domain to each service under the same parent domain, such as `app.example.com` for Vercel and `api.example.com` for Render. The API uses secure, host-only `SameSite=Lax` session cookies, so the default `vercel.app` and `onrender.com` domains are cross-site and will not share browser sessions reliably. Set Render `FRONTEND_ORIGINS` to the exact Vercel custom origin (for example `https://app.example.com`), `FRONTEND_URL` and `PUBLIC_APP_URL` to that frontend URL, and `BACKEND_URL` to the API URL. Set `AUTH_COOKIE_SECURE=true`.
+3. In Vercel, import the repository with the project root as the root directory. Set `VITE_API_BASE_URL` to the Render API custom URL, such as `https://api.example.com`, and add the public frontend `VITE_FIREBASE_*`, `VITE_RAZORPAY_KEY_ID` values if those features are enabled. These variables are embedded at build time; redeploy after changing them. Keep all server-side secrets out of Vercel `VITE_*` variables.
+4. Configure integrations only when their credentials and services are ready:
+   - MongoDB Atlas: set `MONGODB_URI` in Render and allow the Render service's outbound connection.
+   - Razorpay: start with test credentials, set `RAZORPAY_ENVIRONMENT=test` and `RAZORPAY_MODE=test`, and configure the Razorpay webhook URL as `https://api.example.com/api/payments/webhooks/razorpay`. Switch to live credentials only after end-to-end test payments and webhook signature verification succeed. Set `RAZORPAYX_CREDENTIAL_ENCRYPTION_KEY` to a generated Fernet key before enabling stored payout accounts.
+   - Firebase: add the Web app's public values to Vercel. Upload the Admin service-account JSON in Render **Environment → Secret Files** as `firebase-service-account.json`, then set `FIREBASE_SERVICE_ACCOUNT_FILE=/etc/secrets/firebase-service-account.json` and `FIREBASE_PROJECT_ID` in Render. The push worker needs a continuously running API process.
+   - LibreTranslate: deploy it as a private service, then set `LIBRETRANSLATE_URL` and optional `LIBRETRANSLATE_API_KEY` in Render. Do not expose this service publicly without access controls.
+5. The FastAPI app runs the case-reminder scheduler inside its API process and uses MongoDB leases to coordinate instances. Keep the Render API on an always-on plan for reminder delivery. The separate legal-data sync jobs described below need their own worker or cron schedule; they are not started automatically by the web service.
+
+Before using the deployed site, verify `/api/health`, sign-up/login, profile and team permissions, case creation (including court name), and a test-mode payment/webhook. The code and deployment templates are prepared, but production integrations still require your own service accounts, domains, and credentials.
 
 ## LibreTranslate text and PDF translation
 
 Short-text translation is available through the authenticated FastAPI endpoint `POST /api/translate`. FastAPI sends form-encoded requests to LibreTranslate; the browser never receives the service URL or API key. Text is limited to 1,000 characters, rate-limited to 20 requests per user per minute (with a shared service limit), and is not written to MongoDB. Users must confirm that submitted text contains no confidential, privileged, or personal case information.
 
-The `npm run dev` command above starts the local LibreTranslate executable with `--load-only en,hi` and `LT_DISABLE_FILES_TRANSLATION=false`. It waits until both English↔Hindi directions are available before starting Vite. The launcher sets an Argos Translate config directory under the workspace because the current user config path is not usable by this environment; installed language models remain in their existing Argos data directory.
+When the local LibreTranslate executable is installed or configured, `npm run dev` starts it with `--load-only en,hi` and `LT_DISABLE_FILES_TRANSLATION=false`, and waits for both English↔Hindi directions. Otherwise, configure a reachable private LibreTranslate service in `backend\.env`; translation routes stay unavailable until that service is reachable.
 
 Both English→Hindi and Hindi→English models must be installed. `--load-only en,hi` loads the two language codes and their available translation pairs. LegalSmart checks LibreTranslate's `/languages` response and only enables PDF translation when both directions are present. LibreTranslate's file translation endpoint is disabled only when the service is started with `--disable-files-translation` or `LT_DISABLE_FILES_TRANSLATION=true`; leave that flag off, or explicitly set `LT_DISABLE_FILES_TRANSLATION=false`. The app confirms the endpoint itself when the first PDF is submitted and reports a configuration error if it is disabled.
 
@@ -174,7 +201,7 @@ The dataset is a point-in-time snapshot, not a live legal database. Its publishe
 - Indian Kanoon was evaluated but is not enabled: its API requires authorization, has prepaid usage, and specifies prominent attribution. Review its [API documentation](https://api.indiankanoon.org/documentation/), [pricing](https://api.indiankanoon.org/pricing/), and [terms](https://api.indiankanoon.org/terms/) before adding it. An AI legal explainer is also not enabled; the hub works without an AI provider or key.
 - Educational explanations and translations are not legal advice or certified translations. Follow each linked statute or judgment for the authoritative material.
 
-For local HTTP development, `AUTH_COOKIE_SECURE=false` uses the `legalsmart_session` cookie name because browsers reject `__Host-` cookies without `Secure`. In production, set `APP_ENV=production`, terminate TLS before the API, set `AUTH_COOKIE_SECURE=true`, and configure `FRONTEND_ORIGINS` with exact HTTPS origins (no wildcard). The API then uses the `__Host-legalsmart_session` cookie with `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`; it sets no `Domain` attribute. Keep the frontend and API on the same site so browser SameSite cookie rules allow credentialed requests.
+For local HTTP development, `AUTH_COOKIE_SECURE=false` keeps the session cookie usable on localhost. In production, terminate TLS before the API, set `AUTH_COOKIE_SECURE=true`, and configure `FRONTEND_ORIGINS` with exact HTTPS origins (no wildcard). Session cookies are `HttpOnly`, `SameSite=Lax`, and host-only. Keep the frontend and API on the same site so browser SameSite cookie rules allow credentialed requests.
 
 ## Checks
 
@@ -183,9 +210,12 @@ npm run build
 npm run lint
 ```
 
-Backend tests use an in-memory MongoDB substitute and do not require a running database:
+Install Python development requirements first, then run the backend suite from the repository root:
 
 ```powershell
-pip install -r backend\requirements-dev.txt
-pytest backend\tests
+.\.venv\Scripts\python.exe -m pytest backend\tests
 ```
+
+On macOS or Linux, run `./.venv/bin/python -m pytest backend/tests`.
+
+Backend tests use an in-memory MongoDB substitute and do not require a running database.

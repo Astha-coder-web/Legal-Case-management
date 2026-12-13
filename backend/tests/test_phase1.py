@@ -194,12 +194,9 @@ class TestSessionRevocation:
 # ===========================================================================
 
 class TestCSRF:
-    def test_post_without_csrf_header_returns_403(self, api):
+    def test_post_from_untrusted_origin_returns_403(self, api):
         client, *_ = api
         signup_and_login(client)
-        # Remove the CSRF header by overriding it with blank
-        # The TestClient in conftest does NOT send the header by default;
-        # the authRequest JS helper adds it.  Here we simulate a bare request.
         r = client.post(
             "/api/cases",
             json={
@@ -207,7 +204,7 @@ class TestCSRF:
                 "hearing_at": "2030-01-01T10:00:00+00:00",
                 "hearing_timezone": "UTC",
             },
-            headers={"X-CSRF-Token": ""},   # empty → should fail
+            headers={"Origin": "https://attacker.example", "X-CSRF-Token": ""},
         )
         assert r.status_code == 403
 

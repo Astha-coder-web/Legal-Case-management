@@ -59,6 +59,7 @@ from backend import config
 from backend.case_billing import create_case_billing_router, ensure_case_billing_indexes
 from backend.case_reports import create_case_reports_router
 from backend.dictionary import create_dictionary_router, ensure_dictionary_indexes
+from backend.indexes import ensure_user_payment_index
 from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_indexes
 from backend.legal_data import create_legal_data_router, ensure_legal_data_indexes
 from backend.mongodb_errors import handle_mongodb_error, redact_mongo_error_message
@@ -67,6 +68,8 @@ from backend.payments import create_payments_router
 from backend.session_indexes import remove_legacy_session_index
 from backend.subscription_access import require_feature_access
 from backend.services.audit import log_event
+from backend.storage.factory import get_storage_service
+from backend.translation import create_translation_router
 from backend.push_notifications import (
     create_push_router,
     ensure_push_indexes,
@@ -935,10 +938,7 @@ async def lifespan(app: FastAPI):
         users = await database.users.find({}).to_list(length=None)
         for existing_user in users:
             await ensure_default_profile(database, existing_user)
-        await database.payments.create_index(
-            [("user_id", ASCENDING), ("created_at", ASCENDING)],
-            name="user_payments_created",
-        )
+        await ensure_user_payment_index(database.payments)
         await reminders_database.reminders.create_index(
             [("status", ASCENDING), ("hearing_at", ASCENDING)],
             name="scheduled_reminders",
@@ -1033,6 +1033,7 @@ app.include_router(
         require_admin,
     )
 )
+app.include_router(create_translation_router(get_database, current_user))
 app.include_router(
     create_knowledge_router(
         get_database,
@@ -1703,7 +1704,7 @@ async def delete_case(
         await db.attachments.delete_many({"case_id": oid})
 
     # Delete legacy GridFS attachments
-    bucket = database.get_attachments_bucket()
+    bucket = request.app.state.attachments_bucket
     gfs_files = await bucket.find({"metadata.case_id": oid}).to_list(length=None)
     for gf in gfs_files:
         try:

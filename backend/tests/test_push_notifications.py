@@ -58,23 +58,25 @@ def test_device_tokens_are_private_and_scoped_to_the_owner(api):
 
 
 def test_notification_preferences_and_case_update_schedule_a_future_push(api):
-    client, database, reminders_database, *_ = api
+    client, _database, reminders_database, *_ = api
     signup_and_login(client)
-    user_id = database.users.documents[0]["_id"]
-    case_id = ObjectId()
-    database.cases.documents.append({
-        "_id": case_id,
-        "user_id": user_id,
-        "case_name": "Scheduled Matter",
-        "client_name": "Client",
-        "case_number": "",
-        "case_type": "civil",
-        "court_name": "",
-        "status": "active",
-        "hearing_at": datetime(2030, 1, 1, tzinfo=timezone.utc),
-        "hearing_timezone": "UTC",
-        "notes": "",
-    })
+    created = client.post(
+        "/api/cases",
+        json={
+            "case_name": "Scheduled Matter",
+            "client_name": "Client",
+            "case_number": "",
+            "case_type": "civil",
+            "court_name": "",
+            "status": "active",
+            "hearing_at": "2030-01-01T10:00:00+00:00",
+            "hearing_timezone": "UTC",
+            "notes": "",
+        },
+        headers=ORIGIN_HEADERS,
+    )
+    assert created.status_code == 201
+    case_id = created.json()["id"]
 
     preferences = client.put(
         "/api/settings/notifications",

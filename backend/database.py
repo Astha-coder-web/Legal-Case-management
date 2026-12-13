@@ -20,6 +20,7 @@ from pymongo import ASCENDING, AsyncMongoClient
 from pymongo.errors import ConnectionFailure, ServerSelectionTimeoutError
 
 from backend import config
+from backend.indexes import ensure_user_payment_index
 
 logger = logging.getLogger(__name__)
 
@@ -127,10 +128,7 @@ async def _create_indexes() -> None:
     )
 
     # payments
-    await db.payments.create_index(
-        [("user_id", ASCENDING), ("created_at", ASCENDING)],
-        name="user_payments_created",
-    )
+    await ensure_user_payment_index(db.payments)
     await db.payments.create_index(
         [("user_id", ASCENDING), ("status", ASCENDING)],
         name="user_payments_status",

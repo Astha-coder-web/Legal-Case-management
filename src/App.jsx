@@ -10,10 +10,33 @@ import Dashboard from './Components/Dashboard/Dashboard.jsx'
 import PublicPaymentPage from './Components/PublicPaymentPage.jsx'
 import './App.css'
 
+const authLayoutClasses = {
+  page: [
+    'auth-page grid min-h-screen',
+    'grid-cols-[minmax(380px,1.04fr)_minmax(460px,0.96fr)]',
+    'max-[900px]:grid-cols-[minmax(300px,0.85fr)_minmax(400px,1.15fr)]',
+    'max-[760px]:block',
+  ].join(' '),
+  visual: [
+    'auth-visual min-h-screen',
+    'px-[clamp(36px,6.3vw,96px)] pt-[46px] pb-8',
+    'max-[900px]:px-[34px]',
+    'max-[760px]:min-h-0 max-[760px]:px-[25px] max-[760px]:pt-5 max-[760px]:pb-3',
+    'max-[370px]:px-[19px]',
+  ].join(' '),
+  panel: [
+    'auth-panel flex min-h-screen flex-col',
+    'px-[clamp(36px,7vw,104px)] pt-[46px] pb-[29px]',
+    'max-[900px]:px-[42px]',
+    'max-[760px]:min-h-0 max-[760px]:px-[25px] max-[760px]:pt-[18px] max-[760px]:pb-5',
+    'max-[370px]:px-[19px]',
+  ].join(' '),
+}
+
 function AuthShell({ children, theme, onToggleTheme }) {
   return (
-    <main className="auth-page">
-      <aside className="auth-visual" aria-label="LegalSmart introduction">
+    <main className={authLayoutClasses.page}>
+      <aside className={authLayoutClasses.visual} aria-label="LegalSmart introduction">
         <div className="visual-topline">
           <a className="brand brand-on-dark" href="/" aria-label="LegalSmart home">
             <span className="brand-mark" aria-hidden="true">L</span>
@@ -33,7 +56,7 @@ function AuthShell({ children, theme, onToggleTheme }) {
           <span>01 — 03</span>
         </div>
       </aside>
-      <section className="auth-panel">
+      <section className={authLayoutClasses.panel}>
         <div className="auth-panel-top">
           <span>WELCOME TO LEGALSMART</span>
           <span className="panel-dot" aria-hidden="true"></span>

@@ -10,14 +10,42 @@ import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-os.environ.setdefault("JWT_SECRET", "test-secret-that-is-at-least-32-characters-long")
-os.environ.setdefault("MONGODB_URI", "mongodb://localhost/test")
-# Disable Cloudinary so storage falls back to GridFS in tests
-os.environ.setdefault("CLOUDINARY_CLOUD_NAME", "")
-os.environ.setdefault("CLOUDINARY_API_KEY", "")
-os.environ.setdefault("CLOUDINARY_API_SECRET", "")
-os.environ.setdefault("RAZORPAY_KEY_ID", "")
-os.environ.setdefault("RAZORPAY_KEY_SECRET", "")
+# Keep tests isolated from developer and production credentials in local .env files.
+for name, value in {
+    "PYTHON_DOTENV_DISABLED": "true",
+    "APP_ENV": "development",
+    "JWT_SECRET": "test-secret-that-is-at-least-32-characters-long",
+    "MONGODB_URI": "mongodb://localhost/test",
+    "AUTH_COOKIE_SECURE": "false",
+    "FRONTEND_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
+    "CORS_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173",
+    "FRONTEND_URL": "http://localhost:5173",
+    "BACKEND_URL": "http://127.0.0.1:8000",
+    "PUBLIC_APP_URL": "http://localhost:5173",
+    "CLOUDINARY_CLOUD_NAME": "",
+    "CLOUDINARY_API_KEY": "",
+    "CLOUDINARY_API_SECRET": "",
+    "FIREBASE_SERVICE_ACCOUNT_FILE": "",
+    "FIREBASE_PROJECT_ID": "",
+    "GOOGLE_TRANSLATE_API_KEY": "",
+    "LIBRETRANSLATE_URL": "",
+    "LIBRETRANSLATE_API_KEY": "",
+    "RAZORPAY_KEY_ID": "",
+    "RAZORPAY_KEY_SECRET": "",
+    "RAZORPAY_WEBHOOK_SECRET": "",
+    "RAZORPAY_MODE": "test",
+    "RAZORPAY_ENVIRONMENT": "test",
+    "RAZORPAY_ACCOUNT_MODE": "multi_lawyer",
+    "RAZORPAY_ROUTE_ENABLED": "false",
+    "RAZORPAYX_CREDENTIAL_ENCRYPTION_KEY": "",
+    "CASE_CREATION_PRICE_PAISE": "",
+    "CASE_CREATION_RAZORPAY_KEY_ID": "",
+    "CASE_CREATION_RAZORPAY_KEY_SECRET": "",
+    "CASE_CREATION_RAZORPAY_WEBHOOK_SECRET": "",
+    "CASE_CREATION_RAZORPAY_ENVIRONMENT": "test",
+    "CASE_CREATION_ALLOW_LIVE": "false",
+}.items():
+    os.environ[name] = value
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -39,6 +67,27 @@ class FakeCollection:
     def __init__(self, unique_field: str | None = None):
         self.documents: list[dict] = []
         self.unique_field = unique_field
+        self.indexes: list[dict] = [{"name": "_id_", "key": [("_id", 1)]}]
+        self.created_indexes: list[dict] = []
+        self.dropped_indexes: list[str] = []
+
+    async def create_index(self, keys: Any, **options: Any) -> str:
+        name = options.get("name") or "_".join(
+            f"{field}_{direction}" for field, direction in keys
+        )
+        index = {"name": name, "key": list(keys), **options}
+        self.indexes = [existing for existing in self.indexes if existing["name"] != name]
+        self.indexes.append(index)
+        if not any(existing["name"] == name for existing in self.created_indexes):
+            self.created_indexes.append(index)
+        return name
+
+    async def index_information(self) -> dict[str, dict]:
+        return {index["name"]: index for index in self.indexes}
+
+    async def drop_index(self, name: str) -> None:
+        self.indexes = [index for index in self.indexes if index.get("name") != name]
+        self.dropped_indexes.append(name)
 
     async def find_one(self, query: dict) -> dict | None:
         for doc in self.documents:
@@ -70,6 +119,8 @@ class FakeCollection:
         for part in key.split("."):
             if isinstance(value, dict) and part in value:
                 value = value.get(part)
+            elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+                value = value[int(part)]
             else:
                 exists = False
                 value = None
@@ -130,6 +181,9 @@ class FakeCollection:
                 document.setdefault(field, value)
         for field, amount in update.get("$inc", {}).items():
             document[field] = document.get(field, 0) + amount
+        for field, value in update.get("$max", {}).items():
+            if field not in document or document[field] < value:
+                document[field] = value
         for field, value in update.get("$addToSet", {}).items():
             values = document.setdefault(field, [])
             if value not in values:
@@ -158,12 +212,25 @@ class FakeCollection:
         return SimpleNamespace(modified_count=0, matched_count=0, upserted_id=None)
 
     async def find_one_and_update(
-        self, query: dict, update: dict, return_document: Any = None
+        self,
+        query: dict,
+        update: dict,
+        return_document: Any = None,
+        upsert: bool = False,
     ) -> dict | None:
         for doc in self.documents:
             if all(self._match(doc, key, value) for key, value in query.items()):
                 self._apply_update(doc, update)
                 return doc
+        if upsert:
+            doc = {
+                key: value
+                for key, value in query.items()
+                if not key.startswith("$") and not isinstance(value, dict)
+            }
+            self._apply_update(doc, update, inserting=True)
+            await self.insert_one(doc)
+            return doc
         return None
 
     async def update_many(self, query: dict, update: dict) -> SimpleNamespace:
@@ -227,6 +294,10 @@ class FakeCursor:
 
     def limit(self, length: int) -> "FakeCursor":
         self._docs = self._docs[:length]
+        return self
+
+    def skip(self, offset: int) -> "FakeCursor":
+        self._docs = self._docs[offset:]
         return self
 
     async def to_list(self, length: int | None = None) -> list[dict]:
@@ -317,6 +388,19 @@ class FakeDatabase:
         self.notifications = FakeCollection()
         self.profiles = FakeCollection()
         self.profile_invitations = FakeCollection(unique_field="token")
+        for name in (
+            "auth_login_limits", "case_creation_usage", "case_payment_orders",
+            "case_payment_webhook_events", "case_platform_payments", "case_subscription_plans",
+            "case_subscriptions", "case_usage", "dictionary_cache", "expenses",
+            "invoice_counters", "invoices", "knowledge_bookmarks", "knowledge_lessons",
+            "knowledge_progress", "knowledge_terms", "knowledge_usage", "law_sections",
+            "law_versions", "laws", "legal_data_meta", "legal_import_runs",
+            "legal_source_state", "legal_update_candidates", "legal_update_runs",
+            "payment_audit", "payment_orders", "payment_refunds", "payment_webhook_events",
+            "pending_case_requests", "plan_purchase_orders", "razorpayx_accounts",
+            "razorpayx_payouts", "razorpayx_webhook_events",
+        ):
+            setattr(self, name, FakeCollection())
         # Alias used by legacy test_auth.py which references db.reminders_database
         self.reminders_database = None  # set by fixture after rdb is created
 
@@ -339,6 +423,10 @@ def api():
         application.state.database           = db
         application.state.reminders_database = rdb
         application.state.attachments_bucket = bucket
+        from backend.knowledge_hub import ensure_knowledge_indexes, seed_knowledge_content
+
+        await ensure_knowledge_indexes(db)
+        await seed_knowledge_content(db)
         yield
 
     # Reset storage singleton so it doesn't carry cloudinary state between tests

@@ -1,0 +1,51 @@
+services:
+  - type: web
+    name: legalsmart-api
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: MONGODB_DATABASE
+        value: LegalCases
+      - key: MONGODB_REMINDERS_DATABASE
+        value: AllRemainders
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: BACKEND_URL
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_FILE
+        value: /etc/secrets/firebase-service-account.json
+      - key: FIREBASE_PROJECT_ID
+        value: ""
+      - key: RAZORPAY_MODE
+        value: test
+      - key: RAZORPAY_ENVIRONMENT
+        value: test
+      - key: RAZORPAY_KEY_ID
+        value: ""
+      - key: RAZORPAY_KEY_SECRET
+        value: ""
+      - key: RAZORPAY_WEBHOOK_SECRET
+        value: ""
+      - key: RAZORPAYX_CREDENTIAL_ENCRYPTION_KEY
+        value: ""
+      - key: LIBRETRANSLATE_URL
+        value: ""
+      - key: LIBRETRANSLATE_API_KEY
+        value: ""
+      - key: GOOGLE_TRANSLATE_API_KEY
+        value: ""

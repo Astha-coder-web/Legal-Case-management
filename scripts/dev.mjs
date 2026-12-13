@@ -8,8 +8,25 @@ import readline from 'node:readline'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.dirname(projectRoot)
-const backendPython = path.join(workspaceRoot, '.venv', 'Scripts', 'python.exe')
-const libreTranslateExe = path.join('D:\\', 'LibreTranslate', '.venv', 'Scripts', 'libretranslate.exe')
+const pythonCandidates = [
+  process.env.LEGALSMART_PYTHON,
+  path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
+  path.join(projectRoot, '.venv', 'bin', 'python'),
+  path.join(workspaceRoot, '.venv', 'Scripts', 'python.exe'),
+]
+const backendPython = pythonCandidates.find((candidate) => candidate && existsSync(candidate))
+  || (process.platform === 'win32' ? 'py' : 'python3')
+const backendPythonArgs = backendPython === 'py' ? ['-3'] : []
+const platformVenvBin = process.platform === 'win32' ? 'Scripts' : 'bin'
+const platformExecutable = process.platform === 'win32' ? 'libretranslate.exe' : 'libretranslate'
+const configuredLibreTranslateExe = process.env.LEGALSMART_LIBRETRANSLATE_EXECUTABLE
+const libreTranslateCandidates = [
+  configuredLibreTranslateExe,
+  path.join(projectRoot, '.venv', platformVenvBin, platformExecutable),
+  path.join(workspaceRoot, '..', 'LibreTranslate', '.venv', platformVenvBin, platformExecutable),
+]
+const libreTranslateExe = configuredLibreTranslateExe
+  || libreTranslateCandidates.find((candidate) => candidate && existsSync(candidate))
 const argosConfigHome = path.join(workspaceRoot, '.runtime', 'argos-config')
 const host = '127.0.0.1'
 function configuredPort(name, fallback) {
@@ -47,7 +64,7 @@ const serviceSpecs = [
     url: `http://${host}:${ports.backend}/api/health`,
     ready: isBackendReady,
     command: backendPython,
-    args: ['-u', '-m', 'uvicorn', 'backend.main:app', '--reload', '--reload-dir', 'backend', '--host', host, '--port', String(ports.backend)],
+    args: [...backendPythonArgs, '-u', '-m', 'uvicorn', 'backend.main:app', '--reload', '--reload-dir', 'backend', '--host', host, '--port', String(ports.backend)],
     env: {
       ...process.env,
       FRONTEND_ORIGINS: [...frontendOrigins].join(','),
@@ -284,8 +301,8 @@ async function waitForReady(spec) {
 
 async function run() {
   const requiredPaths = [
-    ['FastAPI Python environment', backendPython],
-    ['LibreTranslate executable', libreTranslateExe],
+    ...(existsSync(backendPython) ? [['FastAPI Python environment', backendPython]] : []),
+    ...(configuredLibreTranslateExe ? [['LibreTranslate executable', configuredLibreTranslateExe]] : []),
     ['local Vite executable', path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js')],
   ]
   const missing = requiredPaths.filter(([, filePath]) => !existsSync(filePath))
@@ -295,7 +312,15 @@ async function run() {
 
   const conflicts = []
   for (const spec of serviceSpecs) {
-    if (!(await isPortOpen(spec.port))) continue
+    const portOpen = await isPortOpen(spec.port)
+    if (!portOpen) continue
+    if (spec.key === 'libretranslate' && !libreTranslateExe) {
+      if (await spec.ready()) {
+        reused.add(spec.key)
+        console.log(`${spec.name} is already ready on port ${spec.port}; reusing it.`)
+      }
+      continue
+    }
     if (await spec.ready()) {
       reused.add(spec.key)
       console.log(`${spec.name} is already ready on port ${spec.port}; reusing it.`)
@@ -312,10 +337,11 @@ async function run() {
   const libreTranslate = serviceSpecs.find((spec) => spec.key === 'libretranslate')
   const frontend = serviceSpecs.find((spec) => spec.key === 'frontend')
 
-  for (const spec of [backend, libreTranslate]) {
+  const apiServices = [backend, ...(libreTranslateExe ? [libreTranslate] : [])]
+  for (const spec of apiServices) {
     if (!reused.has(spec.key)) startChild(spec)
   }
-  await Promise.all([backend, libreTranslate].filter((spec) => !reused.has(spec.key)).map(waitForReady))
+  await Promise.all(apiServices.filter((spec) => !reused.has(spec.key)).map(waitForReady))
 
   if (!reused.has(frontend.key)) {
     startChild(frontend)
@@ -324,7 +350,9 @@ async function run() {
 
   console.log(`\nLegalSmart is ready at ${frontend.url}`)
   console.log(`FastAPI: ${backend.url}`)
-  console.log(`LibreTranslate: ${libreTranslate.url}`)
+  console.log(libreTranslateExe || reused.has(libreTranslate.key)
+    ? `LibreTranslate: ${libreTranslate.url}`
+    : 'LibreTranslate: not configured (translation features need a running service)')
   console.log('Press Ctrl+C to stop the services started by this command.')
   await stopped
 }

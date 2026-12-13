@@ -12,14 +12,22 @@ const navigation = [
   { id: 'settings', label: 'Settings', icon: '⚙' },
 ]
 
+const sidebarLayoutClassName = [
+  'workspace-sidebar flex flex-col border-r border-[color:var(--workspace-line)]',
+  'pt-[37px] pr-[18px] pb-[28px]',
+  'max-[800px]:block max-[800px]:overflow-x-auto max-[800px]:border-r-0 max-[800px]:border-b',
+  'max-[800px]:px-0 max-[800px]:pt-[13px] max-[800px]:pb-[10px]',
+].join(' ')
+const sidebarNavClassName = 'grid gap-1 max-[800px]:flex max-[800px]:w-max max-[800px]:gap-[5px]'
+
 export default function Sidebar({ page, onNavigate, isAdmin = false, featureAccess = {}, canCreateCase = true }) {
   const activeId = page
   const handleClick = (item) => onNavigate(item.id)
 
   return (
-    <aside className="workspace-sidebar">
+    <aside className={sidebarLayoutClassName}>
       <span className="sidebar-label">WORKSPACE</span>
-      <nav aria-label="Workspace pages">
+      <nav className={sidebarNavClassName} aria-label="Workspace pages">
         {navigation.filter((item) => (!item.adminOnly || isAdmin) && (item.id !== 'create-case' || canCreateCase)).map((item) => {
           const locked = Boolean(item.feature && !featureAccess[item.feature] && !isAdmin)
           return (

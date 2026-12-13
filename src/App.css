@@ -3,9 +3,6 @@
   --muted: #7c817e;
   --gold: #c99854;
   --line: #e9e5de;
-  display: grid;
-  grid-template-columns: minmax(380px, 1.04fr) minmax(460px, 0.96fr);
-  min-height: 100vh;
   background: #fbfaf7;
 }
 
@@ -13,11 +10,9 @@
   isolation: isolate;
   position: relative;
   display: flex;
-  min-height: 100vh;
   flex-direction: column;
   justify-content: space-between;
   overflow: hidden;
-  padding: 46px clamp(36px, 6.3vw, 96px) 32px;
   color: #fff;
   background: #172027;
 }
@@ -178,9 +173,7 @@
 
 .auth-panel {
   display: flex;
-  min-height: 100vh;
   flex-direction: column;
-  padding: 46px clamp(36px, 7vw, 104px) 29px;
   background:
     radial-gradient(ellipse at 105% 0%, rgba(215, 194, 159, 0.11), transparent 36%),
     #fbfaf7;
@@ -575,35 +568,12 @@
 }
 
 @media (max-width: 900px) {
-  .auth-page {
-    grid-template-columns: minmax(300px, 0.85fr) minmax(400px, 1.15fr);
-  }
-
-  .auth-visual {
-    padding-right: 34px;
-    padding-left: 34px;
-  }
-
-  .auth-panel {
-    padding-right: 42px;
-    padding-left: 42px;
-  }
-
   .secure-label {
     font-size: 8px;
   }
 }
 
 @media (max-width: 760px) {
-  .auth-page {
-    display: block;
-  }
-
-  .auth-visual {
-    min-height: auto;
-    padding: 20px 25px 12px;
-  }
-
   .auth-visual::before {
     right: 0;
     background-position: 75% 40%;
@@ -643,11 +613,6 @@
     display: none;
   }
 
-  .auth-panel {
-    min-height: auto;
-    padding: 18px 25px 20px;
-  }
-
   .auth-form-wrap {
     width: min(100%, 390px);
     padding: 22px 0;
@@ -664,12 +629,6 @@
 }
 
 @media (max-width: 370px) {
-  .auth-visual,
-  .auth-panel {
-    padding-right: 19px;
-    padding-left: 19px;
-  }
-
   .brand {
     font-size: 18px;
   }

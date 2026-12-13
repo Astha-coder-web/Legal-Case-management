@@ -28,6 +28,32 @@ import {
 import './dashboard.css'
 
 const FCM_DEVICE_ID_STORAGE_KEY = 'legalsmart-fcm-device-id'
+const workspaceShellClassName = [
+  'workspace-shell min-h-screen',
+  'px-[clamp(22px,6vw,86px)] max-[1100px]:px-[clamp(18px,4vw,44px)]',
+  'max-[620px]:px-4 max-[370px]:px-3',
+].join(' ')
+const workspaceHeaderClassName = [
+  'workspace-header flex min-h-[114px] items-center justify-between gap-6',
+  'max-[1100px]:min-h-0 max-[1100px]:items-start max-[1100px]:flex-col',
+  'max-[1100px]:gap-4 max-[1100px]:py-[22px]',
+  'max-[620px]:min-h-[92px] max-[620px]:py-4',
+].join(' ')
+const workspaceHeaderActionsClassName = [
+  'workspace-header-actions flex min-w-0 items-center justify-end gap-[19px]',
+  'max-[1100px]:w-full max-[1100px]:flex-wrap max-[1100px]:justify-start max-[1100px]:gap-[9px]',
+  'max-[620px]:grid max-[620px]:grid-cols-2 max-[620px]:items-stretch max-[620px]:gap-2',
+].join(' ')
+const workspaceLayoutClassName = [
+  'workspace-layout grid min-w-0 min-h-[calc(100vh-175px)]',
+  'grid-cols-[minmax(178px,1fr)_minmax(0,5fr)]',
+  'max-[800px]:grid-cols-1 max-[620px]:flex max-[620px]:flex-col',
+].join(' ')
+const workspaceMainClassName = [
+  'workspace-main min-w-0 px-[clamp(22px,4.5vw,65px)] pt-[37px] pb-[46px]',
+  'max-[1100px]:px-[clamp(0px,2vw,16px)] max-[800px]:px-0 max-[800px]:pt-[25px]',
+  'max-[800px]:pb-[38px] max-[620px]:pb-[32px]',
+].join(' ')
 
 const pageTitles = {
   '': 'Overview',
@@ -733,26 +759,27 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
 
   if (loading) {
     return (
-      <main className="workspace-shell">
+      <main className={workspaceShellClassName}>
         <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
       </main>
     )
   }
 
   return (
-    <main className="workspace-shell">
-      <header className="workspace-header">
-        <div>
+    <main className={workspaceShellClassName}>
+      <header className={workspaceHeaderClassName}>
+        <div className="min-w-0">
           <span className="workspace-brand">
             <span className="brand-mark" aria-hidden="true">L</span> Legal<span>Smart</span>
           </span>
           <h1>Welcome, {user?.name || 'there'}</h1>
         </div>
-        <div className="workspace-header-actions">
-          <label className="profile-selector">
+        <div className={workspaceHeaderActionsClassName}>
+          <label className="profile-selector min-w-0 flex-[1_1_190px] max-[620px]:col-span-2 max-[620px]:w-full">
             <span className="sr-only">Active profile</span>
             <select
               aria-label="Active profile"
+              className="w-full min-w-[150px] max-w-[220px] max-[1100px]:max-w-none"
               disabled={saving}
               onChange={(event) => switchProfile(event.target.value)}
               value={activeProfileId}
@@ -776,7 +803,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             </select>
           </label>
           <button
-            className="secondary-button profile-create-button"
+            className="secondary-button profile-create-button max-[620px]:w-full"
             disabled={saving}
             onClick={createProfile}
             type="button"
@@ -785,7 +812,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           </button>
           {isActiveProfileOwner && (
             <button
-              className="secondary-button profile-create-button"
+              className="secondary-button profile-create-button max-[620px]:w-full"
               disabled={saving}
               onClick={() => setProfileTeamOpen(true)}
               type="button"
@@ -794,9 +821,9 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             </button>
           )}
           <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
-          {activePage !== 'settings' && <ThemeToggle onToggle={onToggleTheme} theme={theme} />}
+          {activePage !== 'settings' && <ThemeToggle className="max-[620px]:w-full" onToggle={onToggleTheme} theme={theme} />}
           <button
-            className={`notification-button${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
+            className={`notification-button max-[620px]:col-span-2 max-[620px]:w-full${notificationPermission === 'granted' && settings?.notification_preferences?.hearing_reminders_in_app !== false ? ' notification-enabled' : ''}`}
             disabled={saving}
             onClick={enableNotifications}
             type="button"
@@ -808,7 +835,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
             <span aria-hidden="true">{notificationPermission === 'granted' ? '🔔' : '🔕'}</span>
           </button>
           <button
-            className="text-button dashboard-logout"
+            className="text-button dashboard-logout max-[620px]:col-span-2 max-[620px]:justify-self-end"
             disabled={authBusy}
             onClick={logout}
             type="button"
@@ -818,7 +845,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         </div>
       </header>
 
-      <div className="workspace-layout">
+      <div className={workspaceLayoutClassName}>
         <Sidebar
           canCreateCase={canCreateCase}
           featureAccess={caseBillingUsage?.feature_access}
@@ -826,7 +853,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           onNavigate={handleNavigate}
           page={activePage}
         />
-        <section className="workspace-main" aria-label={pageTitles[activePage] || 'Dashboard'}>
+        <section className={workspaceMainClassName} aria-label={pageTitles[activePage] || 'Dashboard'}>
           {(error || notificationLinkError || settingsError || authError) && (
             <p className="workspace-alert workspace-error" role="alert">{authError || error || notificationLinkError || settingsError}</p>
           )}
