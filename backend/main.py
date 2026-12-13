@@ -1296,6 +1296,163 @@ async def get_me(
     return _user_response(user)
 
 
+@app.get("/api/auth/sessions")
+async def list_auth_sessions(
+    request: Request,
+    user: Annotated[dict[str, Any], Depends(current_user)],
+    db: Annotated[Any, Depends(_get_db)],
+) -> list[dict[str, Any]]:
+    now = now_utc()
+    sessions = await db.sessions.find(
+        {
+            "user_id": user["_id"],
+            "revoked_at": None,
+            "expires_at": {"$gt": now},
+        }
+    ).sort("last_activity_at", DESCENDING).to_list(length=100)
+
+    current_jti = None
+    token = request.cookies.get(COOKIE_NAME)
+    if token:
+        try:
+            current_jti = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except jwt.InvalidTokenError:
+            pass
+
+    active_sessions = []
+    for session in sessions:
+        idle_expires_at = session.get("idle_expires_at") or session["expires_at"]
+        if idle_expires_at <= now:
+            continue
+        session_id = session.get("session_id") or session.get("jti")
+        if not session_id:
+            continue
+        active_sessions.append({
+            "id": str(session_id),
+            "device": session.get("device_name") or "Browser session",
+            "last_activity_at": session.get("last_activity_at") or session.get("created_at"),
+            "expires_at": session["expires_at"],
+            "current": session.get("jti") == current_jti,
+        })
+    return active_sessions
+
+
+@app.delete(
+    "/api/auth/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def revoke_auth_session(
+    session_id: str,
+    request: Request,
+    response: Response,
+    user: Annotated[dict[str, Any], Depends(current_user)],
+    db: Annotated[Any, Depends(_get_db)],
+) -> None:
+    _csrf_check(request)
+    session = await db.sessions.find_one({
+        "user_id": user["_id"],
+        "session_id": session_id,
+        "revoked_at": None,
+    })
+    if not session:
+        session = await db.sessions.find_one({
+            "user_id": user["_id"],
+            "jti": session_id,
+            "revoked_at": None,
+        })
+    if not session:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found")
+
+    now = now_utc()
+    await db.sessions.update_one(
+        {"_id": session["_id"], "revoked_at": None},
+        {"$set": {"revoked_at": now}},
+    )
+    token = request.cookies.get(COOKIE_NAME)
+    if token:
+        try:
+            current_jti = jwt.decode(
+                token, JWT_SECRET, algorithms=[JWT_ALGORITHM]
+            ).get("jti")
+        except jwt.InvalidTokenError:
+            current_jti = None
+        if current_jti and current_jti == session.get("jti"):
+            _clear_auth_cookies(response)
+
+
+@app.post(
+    "/api/auth/logout-all",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def logout_all_sessions(
+    request: Request,
+    response: Response,
+    user: Annotated[dict[str, Any], Depends(current_user)],
+    db: Annotated[Any, Depends(_get_db)],
+) -> None:
+    _csrf_check(request)
+    await db.sessions.update_many(
+        {"user_id": user["_id"], "revoked_at": None},
+        {"$set": {"revoked_at": now_utc()}},
+    )
+    _clear_auth_cookies(response)
+
+
+@app.post(
+    "/api/auth/password",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def change_password(
+    body: PasswordChangeRequest,
+    request: Request,
+    response: Response,
+    user: Annotated[dict[str, Any], Depends(current_user)],
+    db: Annotated[Any, Depends(_get_db)],
+) -> None:
+    _csrf_check(request)
+    stored_hash = user.get("password_hash", "")
+    if not stored_hash or not password_hash.verify(body.current_password, stored_hash):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "The current password is incorrect.",
+        )
+    if password_hash.verify(body.new_password, stored_hash):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Choose a new password that is different from the current password.",
+        )
+
+    now = now_utc()
+    updated = await db.users.update_one(
+        {"_id": user["_id"], "password_hash": stored_hash},
+        {
+            "$set": {
+                "password_hash": password_hash.hash(body.new_password),
+                "password_changed_at": now,
+            }
+        },
+    )
+    if not updated.matched_count:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "The password changed in another session. Sign in again and retry.",
+        )
+
+    await db.sessions.update_many(
+        {"user_id": user["_id"], "revoked_at": None},
+        {"$set": {"revoked_at": now}},
+    )
+    _clear_auth_cookies(response)
+    await log_event(
+        db,
+        event="password_changed",
+        user_id=user["_id"],
+        details={},
+    )
+
+
 @app.post("/api/auth/refresh", response_model=UserResponse)
 async def refresh_session(
     request: Request,
