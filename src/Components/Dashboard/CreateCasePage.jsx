@@ -24,7 +24,6 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
     Boolean(caseItem?.client_name && !hasSavedClient),
   )
   const [teamSearch, setTeamSearch] = useState('')
-  const [clientSearch, setClientSearch] = useState('')
   const [teamAccess, setTeamAccess] = useState(() => ({ ...(caseItem?.team_access || {}) }))
   const [clientAccess, setClientAccess] = useState(() => ({ ...(caseItem?.client_access || {}) }))
   const [paymentAccess, setPaymentAccess] = useState(() => ({ ...(caseItem?.payment_access || {}) }))
@@ -125,9 +124,6 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
 
   const filteredMembers = members.filter((member) =>
     `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()),
-  )
-  const filteredClients = clients.filter((client) =>
-    `${client.name || ''} ${client.email || ''}`.toLowerCase().includes(clientSearch.trim().toLowerCase()),
   )
   const configuredPaymentAccessCount = Object.values(paymentAccess)
     .filter((permission) => permission && permission !== 'no_access').length
@@ -398,47 +394,6 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
                 </div>
               )
             })}
-          </div>
-
-          <div className="case-access-category">
-            <div className="case-access-toolbar">
-              <div>
-                <h4>Client access</h4>
-                <p>Control which linked clients can view or update this case.</p>
-              </div>
-              {clients.length > 0 && (
-                <input
-                  aria-label="Search clients"
-                  onChange={(event) => setClientSearch(event.target.value)}
-                  placeholder="Search clients"
-                  type="search"
-                  value={clientSearch}
-                />
-              )}
-            </div>
-            {clients.length === 0 && <p className="case-access-empty">No clients in this profile yet.</p>}
-            {clients.length > 0 && filteredClients.length === 0 && <p className="case-access-empty">No clients match your search.</p>}
-            {filteredClients.map((client) => (
-              <label className="case-access-row" key={client.id}>
-                <span className="case-access-member">
-                  <strong>{client.name}</strong>
-                  <small>{client.email}</small>
-                </span>
-                <span className="case-access-permission">
-                  <span>Client permission</span>
-                  <select
-                    aria-label={`Client access for ${client.name}`}
-                    className={`permission-select permission-${(clientAccess[client.id] || 'no_access').replaceAll('_', '-')}`}
-                    onChange={(event) => setClientAccess((current) => ({ ...current, [client.id]: event.target.value }))}
-                    value={clientAccess[client.id] || 'no_access'}
-                  >
-                    <option value="no_access">No Access</option>
-                    <option value="read_only">Read Only</option>
-                    <option value="read_write">Read + Write</option>
-                  </select>
-                </span>
-              </label>
-            ))}
           </div>
 
           <div className="case-payment-access">
