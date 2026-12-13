@@ -328,12 +328,19 @@
 .case-access-member strong { overflow-wrap: anywhere; font-size: 12px; }
 .case-access-member small { overflow-wrap: anywhere; color: var(--workspace-muted); font-size: 11px; }
 
+.case-access-permission { display: grid; gap: 4px; }
+.case-access-permission > span { color: var(--workspace-muted); font-size: 10px; font-weight: 700; }
+
 .case-access-row select {
-  min-height: 36px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
   border: 1px solid var(--workspace-line);
   border-radius: 7px;
   background: var(--workspace-surface, #fff);
   color: var(--workspace-ink);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .case-payment-access {

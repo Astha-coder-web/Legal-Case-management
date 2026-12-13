@@ -362,22 +362,25 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
                   <strong>{member.name || member.email}</strong>
                   <small>{member.email}</small>
                 </span>
-                <select
-                  aria-label={`Case access for ${member.name || member.email}`}
-                  className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
-                  onChange={(event) => setTeamAccess((current) => {
-                    const updated = { ...current }
-                    if (event.target.value) updated[member.user_id] = event.target.value
-                    else delete updated[member.user_id]
-                    return updated
-                  })}
-                  value={teamAccess[member.user_id] || ''}
-                >
-                  <option value="">Use profile default ({(member.case_permission || 'read_only').replaceAll('_', ' ')})</option>
-                  <option value="no_access">No Access</option>
-                  <option value="read_only">Read Only</option>
-                  <option value="read_write">Read + Write</option>
-                </select>
+                <span className="case-access-permission">
+                  <span>Case permission</span>
+                  <select
+                    aria-label={`Case access for ${member.name || member.email}`}
+                    className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
+                    onChange={(event) => setTeamAccess((current) => {
+                      const updated = { ...current }
+                      if (event.target.value) updated[member.user_id] = event.target.value
+                      else delete updated[member.user_id]
+                      return updated
+                    })}
+                    value={teamAccess[member.user_id] || ''}
+                  >
+                    <option value="">Use profile default ({(member.case_permission || 'read_only').replaceAll('_', ' ')})</option>
+                    <option value="no_access">No Access</option>
+                    <option value="read_only">Read Only</option>
+                    <option value="read_write">Read + Write</option>
+                  </select>
+                </span>
               </label>
             ))}
           </div>
@@ -408,16 +411,19 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
                       <strong>{member.name || member.email}</strong>
                       <small>{member.email}</small>
                     </span>
-                    <select
-                      aria-label={`Payment access for ${member.name || member.email}`}
-                      className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
-                      onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
-                      value={paymentAccess[member.user_id] || 'no_access'}
-                    >
-                      <option value="no_access">No Access</option>
-                      <option value="read_only">Read Only</option>
-                      <option value="read_write">Read + Write</option>
-                    </select>
+                    <span className="case-access-permission">
+                      <span>Payment permission</span>
+                      <select
+                        aria-label={`Payment access for ${member.name || member.email}`}
+                        className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
+                        onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
+                        value={paymentAccess[member.user_id] || 'no_access'}
+                      >
+                        <option value="no_access">No Access</option>
+                        <option value="read_only">Read Only</option>
+                        <option value="read_write">Read + Write</option>
+                      </select>
+                    </span>
                   </label>
                 ))}
               </div>
