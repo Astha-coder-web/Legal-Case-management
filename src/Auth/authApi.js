@@ -202,6 +202,7 @@ export async function authRequest(path, options = {}) {
 export async function authBlobRequest(
   path,
   failureMessage = 'The translated PDF could not be downloaded. Try again.',
+  _retry = false,
 ) {
   let response
   try {
@@ -220,14 +221,26 @@ export async function authBlobRequest(
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
   if (responseCsrfToken) csrfToken = responseCsrfToken
 
+  const requestPath = path.split(/[?#]/, 1)[0]
+  if (response.status === 401 && !_retry && !NO_REFRESH_PATHS.has(requestPath)) {
+    try {
+      await refreshSession()
+    } catch {
+      const error = new Error('Session expired. Please sign in again.')
+      error.status = 401
+      notifyExpiredSession(path)
+      throw error
+    }
+    return authBlobRequest(path, failureMessage, true)
+  }
+
   if (!response.ok) {
-    const result = await response.json().catch(() => ({}))
+    const { payload: result, raw } = await readResponseBody(response)
     if (response.status === 401) notifyExpiredSession(path)
-    throw new Error(
-      typeof result.detail === 'string' && result.detail
-        ? result.detail
-        : failureMessage,
-    )
+    const error = new Error(describeApiError(response, result, raw, path, 'GET') || failureMessage)
+    error.status = response.status
+    error.payload = result
+    throw error
   }
   return response.blob()
 }
