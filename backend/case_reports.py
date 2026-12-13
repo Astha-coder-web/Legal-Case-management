@@ -595,15 +595,14 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
 
     page_count = document.page_count
     for page_number, target_page in enumerate(document, start=1):
-        if report.get("document_type") == "case":
-            target_page.insert_text(
-                (target_page.rect.width / 2 - 57, target_page.rect.height / 2),
-                "LegalSmart",
-                fontsize=25,
-                fontname="hebo",
-                color=(0.94, 0.93, 0.91),
-                overlay=False,
-            )
+        target_page.insert_text(
+            (target_page.rect.width / 2 - 57, target_page.rect.height / 2),
+            "LegalSmart",
+            fontsize=25,
+            fontname="hebo",
+            color=(0.94, 0.93, 0.91),
+            overlay=False,
+        )
         target_page.draw_line(
             fitz.Point(margin, target_page.rect.height - 43),
             fitz.Point(target_page.rect.width - margin, target_page.rect.height - 43),
