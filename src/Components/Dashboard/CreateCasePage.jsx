@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
+import { authBlobRequest, utcToLocalInput, localInputToISO } from '../../Auth/authApi.js'
+import { createCasePdf } from './casePdf.js'
 
 const CASE_TYPES = ['criminal', 'civil', 'family', 'corporate', 'property', 'labor', 'consumer', 'other']
 
@@ -27,6 +28,8 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
   const [teamAccess, setTeamAccess] = useState(() => ({ ...(caseItem?.team_access || {}) }))
   const [clientAccess, setClientAccess] = useState(() => ({ ...(caseItem?.client_access || {}) }))
   const [paymentAccess, setPaymentAccess] = useState(() => ({ ...(caseItem?.payment_access || {}) }))
+  const [downloadingCase, setDownloadingCase] = useState(false)
+  const [downloadError, setDownloadError] = useState('')
 
   // When caseItem changes (switching from create → edit) reset the custom
   // client toggle and per-case permissions so the form reflects the stored case.
@@ -84,6 +87,40 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
     })
   }
 
+  async function downloadCase() {
+    if (!caseItem?.id || downloadingCase) return
+    setDownloadingCase(true)
+    setDownloadError('')
+    try {
+      let blob
+      try {
+        blob = await authBlobRequest(
+          `/api/cases/${encodeURIComponent(caseItem.id)}/pdf`,
+          'The case PDF could not be downloaded. Try again.',
+        )
+      } catch (error) {
+        if (error.message !== 'Not Found') throw error
+        blob = createCasePdf(caseItem)
+      }
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      const filename = String(caseItem.case_name || 'case')
+        .toLocaleLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+      link.href = url
+      link.download = `LegalSmart-${filename || 'case'}.pdf`
+      document.body.append(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      setDownloadError(error.message)
+    } finally {
+      setDownloadingCase(false)
+    }
+  }
+
   const filteredMembers = members.filter((member) =>
     `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()),
   )
@@ -93,10 +130,23 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
 
   return (
     <div className="workspace-page">
-      <div className="page-heading">
-        <span className="eyebrow">{isEditing ? 'UPDATE YOUR MATTER' : 'A NEW MATTER'}</span>
-        <h2>{isEditing ? 'Edit case' : 'Create a case'}<span>.</span></h2>
-        <p>Add the key details and we'll remind you when the hearing is due.</p>
+      <div className={`page-heading${isEditing ? ' page-heading-row case-edit-heading' : ''}`}>
+        <div>
+          <span className="eyebrow">{isEditing ? 'UPDATE YOUR MATTER' : 'A NEW MATTER'}</span>
+          <h2>{isEditing ? 'Edit case' : 'Create a case'}<span>.</span></h2>
+          <p>Add the key details and we'll remind you when the hearing is due.</p>
+        </div>
+        {isEditing && <div className="case-edit-actions">
+          <button
+            className="primary-button compact-button"
+            disabled={downloadingCase}
+            onClick={downloadCase}
+            type="button"
+          >
+            {downloadingCase ? 'Preparing PDF…' : 'Download case ↓'}
+          </button>
+          {downloadError && <p className="case-download-error" role="alert">{downloadError}</p>}
+        </div>}
       </div>
 
       <form className="workspace-form content-card" onSubmit={handleSubmit}>

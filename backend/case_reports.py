@@ -503,16 +503,23 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
         target_page.insert_text((margin, top + 24), report["title"], fontsize=14, fontname="hebo", color=(0.62, 0.43, 0.22))
         if first:
             range_info = report["range"]
-            date_range = range_info["start_date"] if range_info["start_date"] == range_info["end_date"] else f"{range_info['start_date']} to {range_info['end_date']}"
-            details = [
-                f"Report period: {date_range} ({range_info['timezone']})",
-                f"Profile: {report['profile_name']}",
-                f"Generated: {generated_at.astimezone(ZoneInfo(range_info['timezone'])).strftime('%d %b %Y %H:%M %Z')}",
-                f"Total relevant cases: {report['summary']['total_cases']}",
-            ]
-            client = report.get("filters", {}).get("client")
-            if client:
-                details.insert(2, f"Client: {client}")
+            generated_local = generated_at.astimezone(ZoneInfo(range_info["timezone"]))
+            if report.get("document_type") == "case":
+                details = [
+                    f"Profile: {report['profile_name']}",
+                    f"Generated: {generated_local.strftime('%d %b %Y %H:%M %Z')}",
+                ]
+            else:
+                date_range = range_info["start_date"] if range_info["start_date"] == range_info["end_date"] else f"{range_info['start_date']} to {range_info['end_date']}"
+                details = [
+                    f"Report period: {date_range} ({range_info['timezone']})",
+                    f"Profile: {report['profile_name']}",
+                    f"Generated: {generated_local.strftime('%d %b %Y %H:%M %Z')}",
+                    f"Total relevant cases: {report['summary']['total_cases']}",
+                ]
+                client = report.get("filters", {}).get("client")
+                if client:
+                    details.insert(2, f"Client: {client}")
             detail_lines = [line for detail in details for line in wrap_text(detail, target_page.rect.width - 2 * margin, 9)]
             y = write_lines(detail_lines, top + 35, 9, color=(0.28, 0.31, 0.32))
             page.draw_line(fitz.Point(margin, y + 4), fitz.Point(page.rect.width - margin, y + 4), color=(0.78, 0.77, 0.73), width=0.6)
@@ -539,6 +546,29 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
         ]
         if case["case_number"]:
             fields.insert(2, f"Case number: {case['case_number']}")
+        hearing_history = (case.get("hearing_history") or []) if report.get("document_type") == "case" else []
+        hearing_lines = []
+        current_hearing = _aware_utc(datetime.fromisoformat(case["hearing_at"]))
+        current_hearing_note = ""
+        for entry in hearing_history:
+            hearing_at = datetime.fromisoformat(entry["hearing_at"])
+            note = str(entry.get("note") or "").strip()
+            if _aware_utc(hearing_at) == current_hearing:
+                current_hearing_note = note or current_hearing_note
+                continue
+            hearing_timezone = entry.get("hearing_timezone") or case["hearing_timezone"]
+            try:
+                local_hearing = hearing_at.astimezone(ZoneInfo(hearing_timezone))
+            except (TypeError, ValueError, ZoneInfoNotFoundError):
+                local_hearing = hearing_at.astimezone(ZoneInfo(report["range"]["timezone"]))
+            hearing_line = f"{local_hearing.strftime('%d %b %Y %H:%M %Z')}"
+            if note:
+                hearing_line += f" — Note: {note}"
+            hearing_lines.append(hearing_line)
+        if current_hearing_note:
+            fields.append(f"Current hearing note: {current_hearing_note}")
+        if hearing_lines:
+            fields.extend(["HEARING DATES AND NOTES:", *hearing_lines])
         filenames = [attachment.get("filename", "file") for attachment in case.get("attachments", [])]
         if filenames:
             fields.extend(["ATTACHED DOCUMENTS:", *filenames])
@@ -565,6 +595,15 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
 
     page_count = document.page_count
     for page_number, target_page in enumerate(document, start=1):
+        if report.get("document_type") == "case":
+            target_page.insert_text(
+                (target_page.rect.width / 2 - 57, target_page.rect.height / 2),
+                "LegalSmart",
+                fontsize=25,
+                fontname="hebo",
+                color=(0.94, 0.93, 0.91),
+                overlay=False,
+            )
         target_page.draw_line(
             fitz.Point(margin, target_page.rect.height - 43),
             fitz.Point(target_page.rect.width - margin, target_page.rect.height - 43),
@@ -578,6 +617,108 @@ def _pdf_bytes(report: dict[str, Any], generated_at: datetime) -> bytes:
     result = document.tobytes(garbage=4, deflate=True)
     document.close()
     return result
+
+
+def _case_pdf_bytes(
+    case: dict[str, Any],
+    profile_name: str,
+    attachments: list[dict[str, Any]],
+    timezone_name: str,
+    generated_at: datetime,
+) -> bytes:
+    """Create a branded PDF copy of one case using the shared report layout."""
+    def parse_datetime(value: Any) -> datetime | None:
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return _aware_utc(value) if isinstance(value, datetime) else None
+
+    try:
+        timezone_info = ZoneInfo(timezone_name)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        timezone_name = DEFAULT_TIME_ZONE
+        timezone_info = ZoneInfo(timezone_name)
+
+    hearing_timezone = str(case.get("hearing_timezone") or timezone_name)
+    try:
+        hearing_zone = ZoneInfo(hearing_timezone)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        hearing_timezone = timezone_name
+        hearing_zone = timezone_info
+
+    hearings: dict[datetime, dict[str, str]] = {}
+    for entry in case.get("hearing_history", []) or []:
+        if not isinstance(entry, dict):
+            continue
+        hearing_at = parse_datetime(entry.get("hearing_at"))
+        if hearing_at is not None:
+            hearings[hearing_at] = {
+                "hearing_at": hearing_at.isoformat(),
+                "note": str(entry.get("note") or "").strip(),
+                "hearing_timezone": str(entry.get("hearing_timezone") or hearing_timezone),
+            }
+
+    next_hearing = parse_datetime(case.get("next_hearing_at"))
+    if next_hearing is not None:
+        next_note = str(case.get("next_hearing_note") or "").strip()
+        if next_hearing not in hearings or next_note:
+            hearings[next_hearing] = {
+                "hearing_at": next_hearing.isoformat(),
+                "note": next_note or hearings.get(next_hearing, {}).get("note", ""),
+                "hearing_timezone": hearing_timezone,
+            }
+
+    current_hearing = parse_datetime(case.get("hearing_at"))
+    if current_hearing is not None and current_hearing not in hearings:
+        hearings[current_hearing] = {
+            "hearing_at": current_hearing.isoformat(),
+            "note": str(case.get("next_hearing_note") or "").strip(),
+            "hearing_timezone": hearing_timezone,
+        }
+    elif current_hearing is not None and not hearings[current_hearing].get("note") and case.get("next_hearing_note"):
+        hearings[current_hearing]["note"] = str(case["next_hearing_note"]).strip()
+    if current_hearing is None:
+        current_hearing = datetime.now(timezone.utc)
+
+    local_hearing = current_hearing.astimezone(hearing_zone)
+    created_at = parse_datetime(case.get("created_at"))
+    updated_at = parse_datetime(case.get("updated_at"))
+    report_case = {
+        "case_name": case.get("case_name") or "Case record",
+        "case_number": case.get("case_number") or "",
+        "client_name": case.get("client_name") or "Not specified",
+        "profile_name": profile_name or "Not specified",
+        "case_type": case.get("case_type") or "other",
+        "case_type_other": case.get("case_type_other") or "",
+        "court_name": case.get("court_name") or "",
+        "status": case.get("status") or "active",
+        "hearing_at": current_hearing.isoformat(),
+        "local_hearing_date": local_hearing.strftime("%d %b %Y"),
+        "local_hearing_time": local_hearing.strftime("%H:%M"),
+        "hearing_timezone": hearing_timezone,
+        "entered_hearing_timezone": str(case.get("hearing_timezone") or hearing_timezone),
+        "hearing_history": [hearings[key] for key in sorted(hearings)],
+        "notes": str(case.get("notes") or ""),
+        "created_at": created_at.isoformat() if created_at else None,
+        "updated_at": updated_at.isoformat() if updated_at else None,
+        "attachments": [{"filename": item.get("original_filename") or "file"} for item in attachments],
+    }
+    generated_local_date = generated_at.astimezone(timezone_info).date().isoformat()
+    report = {
+        "document_type": "case",
+        "title": "Case Record",
+        "range": {
+            "start_date": generated_local_date,
+            "end_date": generated_local_date,
+            "timezone": timezone_name,
+        },
+        "profile_name": profile_name or "Not specified",
+        "summary": {"total_cases": 1},
+        "items": [report_case],
+    }
+    return _pdf_bytes(report, generated_at)
 
 
 def create_case_reports_router(get_database: Any, current_user: Any) -> APIRouter:
@@ -605,6 +746,54 @@ def create_case_reports_router(get_database: Any, current_user: Any) -> APIRoute
             case_type=case_type,
             search=search,
             hearing_date=hearing_date,
+        )
+
+    @router.get("/api/cases/{case_id}/pdf")
+    async def download_case_pdf(
+        case_id: str,
+        database: Any = Depends(get_database),
+        user: dict[str, Any] = Depends(current_user),
+    ) -> Response:
+        try:
+            case_oid = ObjectId(case_id)
+        except Exception:
+            raise HTTPException(404, "Case not found") from None
+
+        case = await database.cases.find_one({"_id": case_oid})
+        if not case:
+            raise HTTPException(404, "Case not found")
+
+        context = await _report_context(database, user)
+        profile = context["profiles"].get(case.get("profile_id"))
+        if profile is None:
+            raise HTTPException(404, "Case not found")
+        access = await case_access(
+            database,
+            user,
+            case,
+            profile,
+            memberships_by_profile=context["memberships"],
+            clients_by_profile=context["clients"],
+        )
+        if not access["can_read"]:
+            raise HTTPException(404, "Case not found")
+
+        attachments = await database.attachments.find({"case_id": case_oid}).to_list(length=None)
+        content = _case_pdf_bytes(
+            case,
+            str(profile.get("name") or ""),
+            attachments,
+            context["timezone_name"],
+            datetime.now(timezone.utc),
+        )
+        return Response(
+            content=content,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="legalsmart-case-{str(case_oid)[:8]}.pdf"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @router.get("/api/cases/reports/{period}")
