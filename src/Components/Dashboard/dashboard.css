@@ -2877,14 +2877,32 @@
 .profile-team-remove-confirm { border: 1px solid #a83e37; border-radius: 6px; background: #a83e37; color: #fff; cursor: pointer; }
 .profile-team-confirm > p:not(.workspace-alert) { color: var(--workspace-muted, #536168); font-size: .78rem; line-height: 1.55; }
 
-:root[data-theme='dark'] .profile-team-table th { background: #303b40; }
+:root[data-theme='dark'] .case-access-section,
+:root[data-theme='dark'] .profile-team-dialog,
+:root[data-theme='dark'] .profile-team-submodal {
+  --workspace-ink: #27343b;
+  --workspace-muted: #536168;
+  --workspace-line: #d9dfe3;
+  --workspace-surface: #f8f9fa;
+  --workspace-gold: #76531b;
+  color-scheme: light;
+  color: var(--workspace-ink);
+}
+
+:root[data-theme='dark'] .case-access-category,
+:root[data-theme='dark'] .case-payment-access {
+  border-color: var(--workspace-line);
+  background: #fff;
+}
+
+:root[data-theme='dark'] .profile-team-table th { background: #e9eef1; }
 :root[data-theme='dark'] .profile-team-table tbody tr:hover,
 :root[data-theme='dark'] .profile-user-results button:hover,
 :root[data-theme='dark'] .profile-user-results button.is-selected,
-:root[data-theme='dark'] .profile-team-selected-user { background: #303b40; }
-:root[data-theme='dark'] .profile-team-permission-select.profile-access-no-access { border-color: #754540; background-color: #3a2928; color: #f0a49d; }
-:root[data-theme='dark'] .profile-team-permission-select.profile-access-read-only { border-color: #6c5730; background-color: #393326; color: #e2c47f; }
-:root[data-theme='dark'] .profile-team-permission-select.profile-access-read-write { border-color: #3b6848; background-color: #29382e; color: #a6d4b1; }
+:root[data-theme='dark'] .profile-team-selected-user { background: #eef1f3; }
+:root[data-theme='dark'] .profile-team-permission-select.profile-access-no-access { border-color: #e7c8c4; background-color: #fff8f7; color: #8d3c36; }
+:root[data-theme='dark'] .profile-team-permission-select.profile-access-read-only { border-color: #e8d8ad; background-color: #fffcf4; color: #795919; }
+:root[data-theme='dark'] .profile-team-permission-select.profile-access-read-write { border-color: #c5ddcc; background-color: #f5fbf6; color: #386b49; }
 
 @media (max-width: 680px) {
   .profile-team-backdrop { align-items: start; padding: .55rem; }
