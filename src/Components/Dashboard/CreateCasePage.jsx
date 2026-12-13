@@ -24,12 +24,12 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
     Boolean(caseItem?.client_name && !hasSavedClient),
   )
   const [teamSearch, setTeamSearch] = useState('')
-  const [clientSearch, setClientSearch] = useState('')
   const [teamAccess, setTeamAccess] = useState(() => ({ ...(caseItem?.team_access || {}) }))
   const [clientAccess, setClientAccess] = useState(() => ({ ...(caseItem?.client_access || {}) }))
   const [paymentAccess, setPaymentAccess] = useState(() => ({ ...(caseItem?.payment_access || {}) }))
   const [downloadingCase, setDownloadingCase] = useState(false)
   const [downloadError, setDownloadError] = useState('')
+  const [paymentAccessOpen, setPaymentAccessOpen] = useState(false)
 
   // When caseItem changes (switching from create → edit) reset the custom
   // client toggle and per-case permissions so the form reflects the stored case.
@@ -40,6 +40,7 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
     setTeamAccess({ ...(caseItem?.team_access || {}) })
     setClientAccess({ ...(caseItem?.client_access || {}) })
     setPaymentAccess({ ...(caseItem?.payment_access || {}) })
+    setPaymentAccessOpen(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caseItem?.id])
 
@@ -124,9 +125,8 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
   const filteredMembers = members.filter((member) =>
     `${member.name || ''} ${member.email || ''}`.toLowerCase().includes(teamSearch.trim().toLowerCase()),
   )
-  const filteredClients = clients.filter((client) =>
-    `${client.name || ''} ${client.email || ''}`.toLowerCase().includes(clientSearch.trim().toLowerCase()),
-  )
+  const configuredPaymentAccessCount = Object.values(paymentAccess)
+    .filter((permission) => permission && permission !== 'no_access').length
 
   return (
     <div className="workspace-page">
@@ -328,26 +328,42 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
           </small>
         </label>
 
-        {canManageAccess && <section className="case-access-section" aria-label="Case access">
-          <div className="page-heading">
-            <span className="eyebrow">PERMISSIONS</span>
-            <h3>Access</h3>
+        {canManageAccess && <section className="case-access-section" aria-label="Case permissions">
+          <div className="case-access-heading">
+            <div>
+              <span className="eyebrow">PERMISSIONS</span>
+              <h3>Team access</h3>
+              <p>Choose which team members can view or update this case.</p>
+            </div>
+            <span className="case-access-count">{members.length} {members.length === 1 ? 'member' : 'members'}</span>
           </div>
 
           <div className="case-access-category">
-            <h4>Team Member Access</h4>
-            <input
-              aria-label="Search team members"
-              onChange={(event) => setTeamSearch(event.target.value)}
-              placeholder="Search team members"
-              type="search"
-              value={teamSearch}
-            />
-            {members.length === 0 && <p>No team members yet. Add a registered lawyer from the Team button above.</p>}
+            <div className="case-access-toolbar">
+              <div>
+                <h4>Team members</h4>
+                <p>Use the profile default or set access for this case.</p>
+              </div>
+              {members.length > 0 && (
+                <input
+                  aria-label="Search team members"
+                  onChange={(event) => setTeamSearch(event.target.value)}
+                  placeholder="Search members"
+                  type="search"
+                  value={teamSearch}
+                />
+              )}
+            </div>
+            {members.length === 0 && <p className="case-access-empty">No team members yet. Add a registered lawyer from the Team button above.</p>}
+            {members.length > 0 && filteredMembers.length === 0 && <p className="case-access-empty">No team members match your search.</p>}
             {filteredMembers.map((member) => (
               <label className="case-access-row" key={member.user_id || member.id}>
-                <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
+                <span className="case-access-member">
+                  <strong>{member.name || member.email}</strong>
+                  <small>{member.email}</small>
+                </span>
                 <select
+                  aria-label={`Case access for ${member.name || member.email}`}
                   className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
                   onChange={(event) => setTeamAccess((current) => {
                     const updated = { ...current }
@@ -366,49 +382,46 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
             ))}
           </div>
 
-          <div className="case-access-category">
-            <h4>Client Access</h4>
-            <input
-              aria-label="Search clients"
-              onChange={(event) => setClientSearch(event.target.value)}
-              placeholder="Search clients"
-              type="search"
-              value={clientSearch}
-            />
-            {clients.length === 0 && <p>No clients in this profile yet.</p>}
-            {filteredClients.map((client) => (
-              <label className="case-access-row" key={client.id}>
-                <span><strong>{client.name}</strong><small>{client.email}</small></span>
-                <select
-                  className={`permission-select permission-${(clientAccess[client.id] || 'no_access').replaceAll('_', '-')}`}
-                  onChange={(event) => setClientAccess((current) => ({ ...current, [client.id]: event.target.value }))}
-                  value={clientAccess[client.id] || 'no_access'}
-                >
-                  <option value="no_access">No Access</option>
-                  <option value="read_only">Read Only</option>
-                  <option value="read_write">Read + Write</option>
-                </select>
-              </label>
-            ))}
-          </div>
-
-          <div className="case-access-category">
-            <h4>Payment Access</h4>
-            {members.length === 0 && <p>No team members yet. Add a registered lawyer from the Team button above.</p>}
-            {filteredMembers.map((member) => (
-              <label className="case-access-row" key={member.user_id || member.id}>
-                <span><strong>{member.name || member.email}</strong><small>{member.email}</small></span>
-                <select
-                  className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
-                  onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
-                  value={paymentAccess[member.user_id] || 'no_access'}
-                >
-                  <option value="no_access">No Access</option>
-                  <option value="read_only">Read Only</option>
-                  <option value="read_write">Read + Write</option>
-                </select>
-              </label>
-            ))}
+          <div className="case-payment-access">
+            <button
+              aria-controls="case-payment-access-options"
+              aria-expanded={paymentAccessOpen}
+              className="case-payment-toggle"
+              onClick={() => setPaymentAccessOpen((open) => !open)}
+              type="button"
+            >
+              <span>
+                <strong>Payment access <small>Optional</small></strong>
+                <span>Manage who can view or update payment details.</span>
+              </span>
+              <span className="case-payment-toggle-action">
+                {paymentAccessOpen ? 'Hide options' : configuredPaymentAccessCount > 0 ? `${configuredPaymentAccessCount} set · Manage` : 'Set access'}
+                <span aria-hidden="true">{paymentAccessOpen ? '−' : '+'}</span>
+              </span>
+            </button>
+            {paymentAccessOpen && (
+              <div className="case-payment-options" id="case-payment-access-options">
+                {members.length === 0 && <p className="case-access-empty">Add team members before setting payment access.</p>}
+                {filteredMembers.map((member) => (
+                  <label className="case-access-row" key={member.user_id || member.id}>
+                    <span className="case-access-member">
+                      <strong>{member.name || member.email}</strong>
+                      <small>{member.email}</small>
+                    </span>
+                    <select
+                      aria-label={`Payment access for ${member.name || member.email}`}
+                      className={`permission-select permission-${(paymentAccess[member.user_id] || 'no_access').replaceAll('_', '-')}`}
+                      onChange={(event) => setPaymentAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
+                      value={paymentAccess[member.user_id] || 'no_access'}
+                    >
+                      <option value="no_access">No Access</option>
+                      <option value="read_only">Read Only</option>
+                      <option value="read_write">Read + Write</option>
+                    </select>
+                  </label>
+                ))}
+              </div>
+            )}
           </div>
         </section>}
 
