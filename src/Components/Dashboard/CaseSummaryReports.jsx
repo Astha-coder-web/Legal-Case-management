@@ -17,6 +17,16 @@ function dateInTimezone(timezone) {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
+function defaultProfileId(profiles) {
+  try {
+    const activeProfileId = window.localStorage.getItem('legalsmart-active-profile')
+    if (profiles.some((profile) => profile.id === activeProfileId)) return activeProfileId
+  } catch {
+    // Fall back to the first available profile when browser storage is unavailable.
+  }
+  return profiles[0]?.id || ''
+}
+
 function reportUrl(period, selected, profileId, pdf = false, client = '', caseIds = null) {
   const params = new URLSearchParams({ selected, profile_id: profileId })
   if (client) params.set('client', client)
@@ -28,7 +38,7 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
   const restoreSelection = useRef(initialState?.selectedCaseIds ?? null)
   const [period, setPeriod] = useState(() => initialState?.period || 'daily')
   const [anchorDate, setAnchorDate] = useState(() => initialState?.anchorDate || dateInTimezone(region?.time_zone))
-  const [profileId, setProfileId] = useState(() => initialState?.profileId || '')
+  const [profileId, setProfileId] = useState(() => initialState?.profileId || defaultProfileId(profiles))
   const [client, setClient] = useState(() => initialState?.client || '')
   const [report, setReport] = useState(null)
   const [completedQuery, setCompletedQuery] = useState('')
