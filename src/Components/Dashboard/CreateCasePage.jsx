@@ -356,33 +356,44 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
             </div>
             {members.length === 0 && <p className="case-access-empty">No team members yet. Add a registered lawyer from the Team button above.</p>}
             {members.length > 0 && filteredMembers.length === 0 && <p className="case-access-empty">No team members match your search.</p>}
-            {filteredMembers.map((member) => (
-              <label className="case-access-row" key={member.user_id || member.id}>
-                <span className="case-access-member">
-                  <strong>{member.name || member.email}</strong>
-                  <small>{member.email}</small>
-                </span>
-                <span className="case-access-permission">
-                  <span>Case permission</span>
-                  <select
-                    aria-label={`Case access for ${member.name || member.email}`}
-                    className={`permission-select ${teamAccess[member.user_id] ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
-                    onChange={(event) => setTeamAccess((current) => {
-                      const updated = { ...current }
-                      if (event.target.value) updated[member.user_id] = event.target.value
-                      else delete updated[member.user_id]
-                      return updated
-                    })}
-                    value={teamAccess[member.user_id] || ''}
-                  >
-                    <option value="">Use profile default ({(member.case_permission || 'read_only').replaceAll('_', ' ')})</option>
-                    <option value="no_access">No Access</option>
-                    <option value="read_only">Read Only</option>
-                    <option value="read_write">Read + Write</option>
-                  </select>
-                </span>
-              </label>
-            ))}
+            {filteredMembers.map((member) => {
+              const hasCaseOverride = Boolean(teamAccess[member.user_id])
+              const profilePermission = member.case_permission || 'read_only'
+              return (
+                <div className="case-access-row" key={member.user_id || member.id}>
+                  <label className="case-access-member-choice">
+                    <input
+                      checked={hasCaseOverride}
+                      onChange={(event) => setTeamAccess((current) => {
+                        const updated = { ...current }
+                        if (event.target.checked) updated[member.user_id] = profilePermission
+                        else delete updated[member.user_id]
+                        return updated
+                      })}
+                      type="checkbox"
+                    />
+                    <span className="case-access-member">
+                      <strong>{member.name || member.email}</strong>
+                      <small>{member.email}</small>
+                    </span>
+                  </label>
+                  <span className="case-access-permission">
+                    <span>{hasCaseOverride ? 'Case permission' : `Using profile default · ${profilePermission.replaceAll('_', ' ')}`}</span>
+                    <select
+                      aria-label={`Case access for ${member.name || member.email}`}
+                      className={`permission-select ${hasCaseOverride ? `permission-${teamAccess[member.user_id].replaceAll('_', '-')}` : ''}`}
+                      disabled={!hasCaseOverride}
+                      onChange={(event) => setTeamAccess((current) => ({ ...current, [member.user_id]: event.target.value }))}
+                      value={hasCaseOverride ? teamAccess[member.user_id] : profilePermission}
+                    >
+                      <option value="no_access">No Access</option>
+                      <option value="read_only">Read Only</option>
+                      <option value="read_write">Read + Write</option>
+                    </select>
+                  </span>
+                </div>
+              )
+            })}
           </div>
 
           <div className="case-payment-access">

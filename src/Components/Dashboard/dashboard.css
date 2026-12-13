@@ -324,6 +324,24 @@
 
 .case-access-row:last-child { border-bottom: 0; }
 
+.case-access-member-choice {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 11px;
+  cursor: pointer;
+}
+
+.case-access-member-choice input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  accent-color: var(--workspace-gold);
+  cursor: pointer;
+}
+
+.case-access-member-choice:focus-within { outline: 2px solid rgba(118, 83, 27, .28); outline-offset: 3px; }
+
 .case-access-member { display: grid; gap: 3px; min-width: 0; }
 .case-access-member strong { overflow-wrap: anywhere; font-size: 12px; }
 .case-access-member small { overflow-wrap: anywhere; color: var(--workspace-muted); font-size: 11px; }
@@ -341,6 +359,12 @@
   color: var(--workspace-ink);
   font-size: 12px;
   font-weight: 700;
+}
+
+.case-access-permission select:disabled {
+  background: #f4f2ee;
+  color: var(--workspace-muted);
+  cursor: not-allowed;
 }
 
 .case-payment-access {
