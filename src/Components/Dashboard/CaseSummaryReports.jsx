@@ -17,10 +17,10 @@ function dateInTimezone(timezone) {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
-function reportUrl(period, selected, profileId, pdf = false, client = '', caseIds = []) {
+function reportUrl(period, selected, profileId, pdf = false, client = '', caseIds = null) {
   const params = new URLSearchParams({ selected, profile_id: profileId })
   if (client) params.set('client', client)
-  caseIds.forEach((id) => params.append('case_ids', id))
+  caseIds?.forEach((id) => params.append('case_ids', id))
   return `/api/cases/reports/${period}${pdf ? '/pdf' : ''}?${params}`
 }
 
@@ -127,7 +127,14 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
     setError('')
     try {
       const blob = await authBlobRequest(
-        reportUrl(period, selected, profileId, true, client, selectedCaseIds),
+        reportUrl(
+          period,
+          selected,
+          profileId,
+          true,
+          client,
+          selectedCaseIds.length ? selectedCaseIds : null,
+        ),
         'The case report PDF could not be downloaded. Try again.',
       )
       const url = URL.createObjectURL(blob)
@@ -156,7 +163,7 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
         </div>
         <button
           className="primary-button case-report-download"
-          disabled={!currentReport || loading || downloading || selectedCaseIds.length === 0}
+          disabled={!currentReport || loading || downloading}
           onClick={downloadReport}
           type="button"
         >
