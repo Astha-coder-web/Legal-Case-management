@@ -2,7 +2,7 @@
 
 import secrets
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Callable
 
 from bson import ObjectId
@@ -39,7 +39,7 @@ class MembershipUpdate(RequestModel):
 
 class TeamMemberCreate(RequestModel):
     user_id: str
-    case_permission: str = Field(default="read_only", pattern=r"^(no_access|read_only|read_write)$")
+    case_permission: str = Field(default="no_access", pattern=r"^(no_access|read_only|read_write)$")
     client_permission: str = Field(default="no_access", pattern=r"^(no_access|read_only|read_write)$")
     payment_permission: str = Field(default="no_access", pattern=r"^(no_access|read_only|read_write)$")
     role: str = Field(default="member", pattern=r"^(member|administrator)$")
@@ -138,8 +138,11 @@ async def get_profile_membership(
     for entry in entries:
         if entry.get("deleted_at") is not None or entry.get("status") not in ("active", "accepted"):
             continue
-        if entry.get("user_id") == user["_id"]:
-            return entry
+        member_id = entry.get("user_id")
+        if member_id is not None:
+            if member_id == user["_id"]:
+                return entry
+            continue
         if email and str(entry.get("email", "")).strip().casefold() == email:
             return entry
     return None
@@ -333,6 +336,15 @@ def create_profiles_router(
         for candidate in all_profiles:
             if candidate["_id"] not in owned_ids and await can_read_profile_resource(database, candidate["_id"], user, "case"):
                 profiles.append(candidate)
+        shared_owner_ids = {
+            profile.get("owner_id") for profile in profiles
+            if profile.get("owner_id") != user["_id"]
+        }
+        shared_owners = await database.users.find({"_id": {"$in": list(shared_owner_ids)}}).to_list(length=None) if shared_owner_ids else []
+        owner_names = {
+            owner["_id"]: str(owner.get("name") or owner.get("email") or "Profile owner")
+            for owner in shared_owners
+        }
         profile_ids = {item["_id"] for item in profiles}
         active_id = user.get("active_profile_id") or default_profile["_id"]
         if active_id not in profile_ids:
@@ -344,6 +356,7 @@ def create_profiles_router(
             item = _serialize_profile(profile)
             item["is_active"] = profile["_id"] == active_id
             is_owner = profile.get("owner_id") == user["_id"]
+            item["owner_name"] = None if is_owner else owner_names.get(profile.get("owner_id"), "Profile owner")
             membership = await get_profile_membership(database, profile["_id"], user)
             item["case_permission"] = (
                 "read_write"
@@ -642,7 +655,7 @@ def create_profiles_router(
         database: Annotated[Any, Depends(get_database)],
     ) -> dict[str, Any]:
         oid = _oid(profile_id, "Profile")
-        if not await can_manage_profile(database, oid, user):
+        if not await is_profile_owner(database, oid, user):
             raise HTTPException(404, "Profile not found")
         invitations = await database.profile_invitations.find({"profile_id": oid}).to_list(length=None)
         items = []
@@ -686,18 +699,29 @@ def create_profiles_router(
             for item in current_members
             if item.get("deleted_at") is None and item.get("status") in ("active", "accepted")
         }
+        existing_emails = {
+            str(item.get("email", "")).strip().casefold()
+            for item in current_members
+            if item.get("deleted_at") is None
+            and item.get("status") in ("active", "accepted")
+            and item.get("email")
+        }
         users = await database.users.find({
             "_id": {"$ne": user["_id"], "$nin": list(existing_ids)},
             "$or": [
-                {"name": {"$regex": f"^{re.escape(query)}", "$options": "i"}},
-                {"email": {"$regex": f"^{re.escape(query)}", "$options": "i"}},
+                {"name": {"$regex": re.escape(query), "$options": "i"}},
+                {"email": {"$regex": re.escape(query), "$options": "i"}},
             ],
-        }).sort("name", ASCENDING).limit(10).to_list(length=10)
+        }).sort("name", ASCENDING).limit(50).to_list(length=50)
         items = []
         for candidate in users:
             name = str(candidate.get("name", "")).strip()
             email = str(candidate.get("email", "")).strip().casefold()
+            if email in existing_emails:
+                continue
             items.append({"id": str(candidate["_id"]), "name": name, "email": email})
+            if len(items) == 10:
+                break
         return {"items": items}
 
     @router.post("/api/profiles/{profile_id}/members", status_code=status.HTTP_201_CREATED)
@@ -720,7 +744,7 @@ def create_profiles_router(
             raise HTTPException(409, "The profile owner is already a full member")
         if await get_profile_membership(database, oid, member):
             raise HTTPException(409, "This user is already an active member of the profile")
-        now = datetime.now().astimezone()
+        now = datetime.now(timezone.utc)
         doc = {
             "owner_id": user["_id"],
             "profile_id": oid,
@@ -830,7 +854,11 @@ def create_profiles_router(
             "role": updates.get("role", entry.get("role", "member")),
         }
 
-    async def _cleanup_member_access(poid: ObjectId, membership: dict[str, Any]) -> None:
+    async def _cleanup_member_access(
+        database: Any,
+        poid: ObjectId,
+        membership: dict[str, Any],
+    ) -> None:
         if not membership.get("user_id"):
             return
         await database.cases.update_many(
@@ -877,7 +905,7 @@ def create_profiles_router(
         }})
         if not result.matched_count:
             raise HTTPException(404, "Team member not found")
-        await _cleanup_member_access(poid, membership)
+        await _cleanup_member_access(database, poid, membership)
 
     @router.delete("/api/profiles/{profile_id}/members/{membership_id}", status_code=status.HTTP_204_NO_CONTENT)
     async def revoke_membership(
@@ -903,7 +931,7 @@ def create_profiles_router(
                 "updated_at": datetime.now().astimezone(),
             }},
         )
-        await _cleanup_member_access(poid, membership)
+        await _cleanup_member_access(database, poid, membership)
 
     @router.post("/api/profiles/invitations/{token}/accept")
     async def accept_invitation(

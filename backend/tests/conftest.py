@@ -6,6 +6,7 @@ are required.
 from __future__ import annotations
 
 import os
+import re
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -65,29 +66,38 @@ class FakeCollection:
 
         # Support nested key access via dot notation
         value = doc
+        exists = True
         for part in key.split("."):
-            if isinstance(value, dict):
+            if isinstance(value, dict) and part in value:
                 value = value.get(part)
             else:
+                exists = False
                 value = None
                 break
 
-        if isinstance(expected, dict):
+        if isinstance(expected, dict) and any(key.startswith("$") for key in expected):
             if "$exists" in expected:
-                exists = value is not None
-                return exists == expected["$exists"]
-            if "$gt" in expected:
-                return value is not None and value > expected["$gt"]
-            if "$gte" in expected:
-                return value is not None and value >= expected["$gte"]
-            if "$lt" in expected:
-                return value is not None and value < expected["$lt"]
-            if "$lte" in expected:
-                return value is not None and value <= expected["$lte"]
-            if "$ne" in expected:
-                return value != expected["$ne"]
-            if "$in" in expected:
-                return value in expected["$in"]
+                if exists != expected["$exists"]:
+                    return False
+            if "$gt" in expected and (value is None or value <= expected["$gt"]):
+                return False
+            if "$gte" in expected and (value is None or value < expected["$gte"]):
+                return False
+            if "$lt" in expected and (value is None or value >= expected["$lt"]):
+                return False
+            if "$lte" in expected and (value is None or value > expected["$lte"]):
+                return False
+            if "$ne" in expected and value == expected["$ne"]:
+                return False
+            if "$in" in expected and value not in expected["$in"]:
+                return False
+            if "$nin" in expected and value in expected["$nin"]:
+                return False
+            if "$regex" in expected:
+                flags = re.IGNORECASE if "i" in expected.get("$options", "") else 0
+                if value is None or re.search(expected["$regex"], str(value), flags) is None:
+                    return False
+            return True
         return value == expected
 
     async def insert_one(self, doc: dict) -> SimpleNamespace:
@@ -105,6 +115,16 @@ class FakeCollection:
     def _apply_update(document: dict, update: dict, *, inserting: bool = False) -> None:
         for field, value in update.get("$set", {}).items():
             document[field] = value
+        for field in update.get("$unset", {}):
+            target = document
+            parts = field.split(".")
+            for part in parts[:-1]:
+                if not isinstance(target, dict):
+                    target = None
+                    break
+                target = target.get(part)
+            if isinstance(target, dict):
+                target.pop(parts[-1], None)
         if inserting:
             for field, value in update.get("$setOnInsert", {}).items():
                 document.setdefault(field, value)
@@ -203,6 +223,10 @@ class FakeCursor:
                 key=lambda d: (d.get(field_or_list) is None, d.get(field_or_list)),
                 reverse=direction < 0,
             )
+        return self
+
+    def limit(self, length: int) -> "FakeCursor":
+        self._docs = self._docs[:length]
         return self
 
     async def to_list(self, length: int | None = None) -> list[dict]:

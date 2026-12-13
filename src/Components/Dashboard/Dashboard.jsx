@@ -125,16 +125,21 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const loadWorkspace = useCallback(async () => {
     const billingUsage = await authRequest('/api/billing/usage')
     const paymentManagementAvailable = billingUsage.admin_exempt || billingUsage.feature_access?.payment_management
-    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, profileData, accountCases, accountClients, profileOverviewData] = await Promise.all([
+    const profileData = await authRequest('/api/profiles')
+    const activeProfileData = (profileData.items || []).find(
+      (profile) => profile.id === profileData.active_profile_id,
+    )
+    const canReadActiveClients = activeProfileData?.owner_id === user?.id
+      || ['read_only', 'read_write'].includes(activeProfileData?.client_permission)
+    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, accountCases, accountClients, profileOverviewData] = await Promise.all([
       fetchAllPages('/api/cases'),
-      fetchAllPages('/api/clients'),
+      canReadActiveClients ? fetchAllPages('/api/clients') : Promise.resolve([]),
       paymentManagementAvailable ? fetchAllPages('/api/payments') : Promise.resolve([]),
       paymentManagementAvailable ? authRequest('/api/payments/invoices') : Promise.resolve([]),
       paymentManagementAvailable ? authRequest('/api/payments/transactions') : Promise.resolve([]),
       paymentManagementAvailable ? authRequest('/api/payments/expenses?include_voided=true') : Promise.resolve([]),
       paymentManagementAvailable ? authRequest('/api/payments/provider-status') : Promise.resolve({}),
       authRequest('/api/billing/history'),
-      authRequest('/api/profiles'),
       fetchAllPages('/api/cases?all_profiles=true'),
       fetchAllPages('/api/clients?all_profiles=true'),
       authRequest('/api/profiles/overview'),
@@ -155,15 +160,19 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     setActiveProfileId(profileData.active_profile_id || '')
     if (profileData.active_profile_id) {
       window.localStorage.setItem('legalsmart-active-profile', profileData.active_profile_id)
+    }
+    if (activeProfileData?.owner_id === user?.id) {
       try {
         const memberData = await authRequest(`/api/profiles/${profileData.active_profile_id}/members`)
         setProfileMembers(memberData.items || [])
       } catch {
         setProfileMembers([])
       }
+    } else {
+      setProfileMembers([])
     }
     return { billingUsage }
-  }, [])
+  }, [user?.id])
 
   useEffect(() => {
     let mounted = true
@@ -748,11 +757,22 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               onChange={(event) => switchProfile(event.target.value)}
               value={activeProfileId}
             >
-              {profiles.map((profile) => (
-                <option key={profile.id} value={profile.id}>
-                  {profile.name} · {profile.category}
-                </option>
-              ))}
+              <optgroup label="My Profiles">
+                {profiles.filter((profile) => profile.owner_id === user?.id).map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name} · {profile.category}
+                  </option>
+                ))}
+              </optgroup>
+              {profiles.some((profile) => profile.owner_id !== user?.id) && (
+                <optgroup label="Shared Profiles">
+                  {profiles.filter((profile) => profile.owner_id !== user?.id).map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name} · shared by {profile.owner_name || 'Profile owner'}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           <button
@@ -770,7 +790,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
               onClick={() => setProfileTeamOpen(true)}
               type="button"
             >
-              Team
+              Manage team
             </button>
           )}
           <span className="header-page-label">{pageTitles[activePage] || 'Dashboard'}</span>
