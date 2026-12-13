@@ -3,32 +3,18 @@ import packageInfo from '../../../package.json'
 import { authRequest } from '../../Auth/authApi.js'
 import { useAuth } from '../../Auth/useAuth.js'
 import PlanPricingGrid from './PlanPricingGrid.jsx'
-import PushNotificationSettings from './PushNotificationSettings.jsx'
 import SecuritySettingsPage from './SecuritySettingsPage.jsx'
 import './settingsPage.css'
 
 const sections = [
   ['profile', 'My Profile', '◉'],
   ['security', 'Security', '◇'],
-  ['notifications', 'Notifications', '♧'],
   ['appearance', 'Appearance', '◐'],
   ['region', 'Language & Region', '⌖'],
   ['professional', 'Professional Details', '§'],
   ['subscription', 'My Plan & Subscription', '◇'],
   ['payments', 'Payment Preferences', '₹'],
   ['help', 'Help & Support', '?'],
-]
-
-const notificationItems = [
-  ['Hearing date reminders', true],
-  ['Case updates', false],
-  ['Upcoming deadlines', false],
-  ['Payment received notifications', false],
-  ['Pending payment reminders', false],
-  ['New legal amendment notifications', false],
-  ['Legal Knowledge Hub updates', false],
-  ['Security alerts', false],
-  ['Important account notifications', false],
 ]
 
 const timeZones = typeof Intl.supportedValuesOf === 'function'
@@ -59,11 +45,6 @@ function defaults() {
       name: '', email: '', email_verification_status: 'not_configured', phone: '', designation: '',
       bar_council_enrollment: '', office_address: '', professional_description: '', firm_name: '', photo_url: null,
     },
-    notification_preferences: {
-      hearing_reminders_in_app: true,
-      push_hearing_reminders: false,
-      push_preview: 'private',
-    },
     appearance_preferences: { theme: 'system' },
     language_preferences: {
       language: 'en', time_zone: 'Asia/Kolkata', date_format: 'DD MMM YYYY', currency: 'INR', number_format: 'en-IN',
@@ -91,7 +72,6 @@ export default function SettingsPage({
   const { logout, updateUser, setPage, busy: authBusy, error: authError } = useAuth()
   const [activeSection, setActiveSection] = useState('profile')
   const [profile, setProfile] = useState(() => ({ ...defaults().profile, ...(settings?.profile || {}) }))
-  const [notifications, setNotifications] = useState(() => ({ ...defaults().notification_preferences, ...(settings?.notification_preferences || {}) }))
   const [appearance, setAppearance] = useState(() => ({ theme: themeMode || 'system', ...(settings?.appearance_preferences || {}) }))
   const [language, setLanguage] = useState(() => ({ ...defaults().language_preferences, ...(settings?.language_preferences || {}) }))
   const [payments, setPayments] = useState(() => ({ ...defaults().payment_preferences, ...(settings?.payment_preferences || {}) }))
@@ -125,7 +105,6 @@ export default function SettingsPage({
         onSettingsChange({ appearance_preferences: saved, appearance_configured: true })
       } else {
         const localSetters = {
-          notification_preferences: setNotifications,
           language_preferences: setLanguage,
           payment_preferences: setPayments,
         }
@@ -250,36 +229,6 @@ export default function SettingsPage({
             </section>}
 
             {activeSection === 'security' && <section className="settings-section"><SecuritySettingsPage region={settings?.language_preferences} /></section>}
-
-            {activeSection === 'notifications' && <section className="settings-section">
-              <div className="settings-section-heading"><div><span className="eyebrow">ALERT DELIVERY</span><h3>Notifications</h3><p>Only controls connected to a working delivery channel can be enabled.</p></div></div>
-              <form className="settings-card settings-notification-list" onSubmit={(event) => { event.preventDefault(); void saveSection('/api/settings/notifications', notifications, 'notification_preferences', 'Notification preferences saved.') }}>
-                {notificationItems.map(([label, available]) => <div className="settings-notification-row" key={label}>
-                  <div><strong>{label}</strong><small>{available ? 'Shown in the workspace and browser while the dashboard is open.' : 'No delivery mechanism is configured for this notification.'}</small></div>
-                  {available ? <label className="settings-switch"><input checked={notifications.hearing_reminders_in_app} onChange={(event) => update(setNotifications, 'hearing_reminders_in_app', event.target.checked)} type="checkbox" /><span aria-hidden="true" /></label> : <span className="settings-status is-unavailable">Unavailable</span>}
-                </div>)}
-                <div className="settings-notification-row">
-                  <div><strong>Push hearing reminders</strong><small>Deliver scheduled case hearings to registered devices when the site is closed.</small></div>
-                  <label className="settings-switch"><input checked={notifications.push_hearing_reminders} onChange={(event) => update(setNotifications, 'push_hearing_reminders', event.target.checked)} type="checkbox" /><span aria-hidden="true" /></label>
-                </div>
-                <label className="settings-notification-row">
-                  <div><strong>Lock-screen preview</strong><small>Private previews avoid showing case names on a locked device.</small></div>
-                  <select aria-label="Push notification preview privacy" onChange={(event) => update(setNotifications, 'push_preview', event.target.value)} value={notifications.push_preview}>
-                    <option value="private">Private (recommended)</option>
-                    <option value="detailed">Show case name</option>
-                  </select>
-                </label>
-                <p className="settings-callout">Email notification delivery is not configured, so email alerts remain unavailable.</p>
-                <SaveButton busy={saving} />
-              </form>
-              <PushNotificationSettings
-                onPreferencesChange={(saved) => {
-                  setNotifications((current) => ({ ...current, ...saved }))
-                  onSettingsChange({ notification_preferences: saved })
-                }}
-                preferences={notifications}
-              />
-            </section>}
 
             {activeSection === 'appearance' && <section className="settings-section">
               <div className="settings-section-heading"><div><span className="eyebrow">DISPLAY</span><h3>Appearance</h3><p>Choose a theme for LegalSmart.</p></div></div>
