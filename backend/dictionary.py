@@ -17,13 +17,14 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
 from backend.dictionary_search import DictionaryTranslationRequest as DictionarySearchTranslationRequest
+from backend.dictionary_cache import store_bounded_cache
 from backend.knowledge_hub import _consume_provider_quota
 from backend.pdf_translator import _service_config as _translation_service_config
 
 logger = logging.getLogger(__name__)
 ENGLISH_DICTIONARY_API = "https://api.dictionaryapi.dev/api/v2/entries/en"
 ENGLISH_WIKTIONARY_API = "https://en.wiktionary.org/api/rest_v1/page/definition"
-ENGLISH_DICTIONARY_TTL = timedelta(days=7)
+ENGLISH_DICTIONARY_TTL = timedelta(days=1)
 MAX_DICTIONARY_TRANSLATION_CHARS = 15000
 DICTIONARY_LANGUAGE_CACHE_SECONDS = 3600
 LEGAL_DICTIONARY_CATEGORIES = (
@@ -549,6 +550,7 @@ def create_dictionary_router(
             cached = await database.dictionary_cache.find_one({
                 "normalized_word": normalized,
                 "expires_at": {"$gt": now},
+                "fetched_at": {"$gt": now - ENGLISH_DICTIONARY_TTL},
             })
             if not cached:
                 return None
@@ -673,15 +675,15 @@ def create_dictionary_router(
 
             now = _now()
             try:
-                await database.dictionary_cache.update_one(
+                await store_bounded_cache(
+                    database.dictionary_cache,
                     {"normalized_word": normalized},
-                    {"$set": {
+                    {
                         "normalized_word": normalized,
                         "entry": entry,
                         "fetched_at": now,
                         "expires_at": now + ENGLISH_DICTIONARY_TTL,
-                    }},
-                    upsert=True,
+                    },
                 )
             except DuplicateKeyError:
                 # Another worker won the cache insert. Its cache entry is the canonical response.
@@ -718,9 +720,11 @@ def create_dictionary_router(
         if body.target_language not in language_names:
             raise HTTPException(status_code=422, detail="That language is not currently supported by the dictionary translation service.")
 
+        cache_now = _now()
         cached = await database.dictionary_cache.find_one({
             "normalized_word": normalized,
-            "expires_at": {"$gt": _now()},
+            "expires_at": {"$gt": cache_now},
+            "fetched_at": {"$gt": cache_now - ENGLISH_DICTIONARY_TTL},
         })
         if not cached or not isinstance(cached.get("entry"), dict):
             raise HTTPException(status_code=404, detail="Search for this word before requesting a translation.")

@@ -15,6 +15,9 @@ class FakeCache:
     async def update_one(self, *_args, **_kwargs):
         return None
 
+    async def count_documents(self, _query):
+        return 0
+
 
 class FakeDatabase:
     dictionary_cache = FakeCache()

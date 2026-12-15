@@ -340,7 +340,7 @@ def test_english_dictionary_lookup_caches_normalized_words_and_coalesces_concurr
     assert second["cached"] is True
     cached = database.dictionary_cache.documents[0]
     assert cached["normalized_word"] == "harbor"
-    assert cached["expires_at"] - cached["fetched_at"] == timedelta(days=7)
+    assert cached["expires_at"] - cached["fetched_at"] == timedelta(days=1)
 
 
 def test_english_dictionary_lookup_maps_missing_malformed_and_invalid_queries(api, monkeypatch):

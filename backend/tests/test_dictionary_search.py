@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from backend import dictionary_search
 from backend import dictionary
+from backend.dictionary_cache import MAX_CACHE_DOCUMENT_BYTES, MAX_CACHE_ENTRIES, store_bounded_cache
 from backend.dictionary_sources import cornell_wex, free_dictionary, india_code, wikipedia
 from backend.tests.conftest import signup_and_login
 
@@ -26,6 +28,41 @@ def _definition_result(source: str, title: str, definition: str) -> dict:
         "source": {"name": source, "url": "https://example.org/", "entry_url": "https://example.org/entry"},
         "exact_match": True,
     }
+
+
+def test_dictionary_cache_is_entry_and_document_size_bounded(api):
+    _client, database, *_ = api
+
+    async def store_entries():
+        now = datetime.now(timezone.utc)
+        for index in range(MAX_CACHE_ENTRIES + 3):
+            await store_bounded_cache(
+                database.dictionary_cache,
+                {"normalized_word": f"word-{index}"},
+                {
+                    "normalized_word": f"word-{index}",
+                    "entry": {"definition": f"Definition {index}"},
+                    "fetched_at": now,
+                    "expires_at": now + timedelta(hours=1),
+                },
+            )
+        return await store_bounded_cache(
+            database.dictionary_cache,
+            {"normalized_word": "oversized"},
+            {
+                "normalized_word": "oversized",
+                "entry": {"definition": "x" * MAX_CACHE_DOCUMENT_BYTES},
+                "fetched_at": now,
+                "expires_at": now + timedelta(hours=1),
+            },
+        )
+
+    oversized_saved = asyncio.run(store_entries())
+    words = {item["normalized_word"] for item in database.dictionary_cache.documents}
+    assert len(words) == MAX_CACHE_ENTRIES
+    assert "word-0" not in words
+    assert f"word-{MAX_CACHE_ENTRIES + 2}" in words
+    assert oversized_saved is False
 
 
 @pytest.mark.parametrize("query", [

@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
+from backend.dictionary_cache import store_bounded_cache
 from backend.dictionary_sources import cornell_wex, free_dictionary, india_code, wikipedia, wiktionary
 from backend.dictionary_sources.common import normalized_title, safe_official_url
 from backend import config
@@ -37,7 +38,7 @@ PARTIAL_CACHE_TTL = timedelta(hours=1)
 
 def _cache_seconds(env_name: str, default: int) -> int:
     try:
-        return max(60, min(30 * 24 * 60 * 60, int(os.getenv(env_name, str(default)))))
+        return max(60, min(24 * 60 * 60, int(os.getenv(env_name, str(default)))))
     except ValueError:
         return default
 
@@ -528,7 +529,11 @@ async def _search_public_sources(
 
 
 async def _load_cached(database: Any, cache_key: str, now: datetime) -> dict[str, Any] | None:
-    cached = await database.dictionary_search_cache.find_one({"cache_key": cache_key, "expires_at": {"$gt": now}})
+    cached = await database.dictionary_search_cache.find_one({
+        "cache_key": cache_key,
+        "expires_at": {"$gt": now},
+        "fetched_at": {"$gt": now - timedelta(hours=24)},
+    })
     if not cached or not isinstance(cached.get("response"), dict):
         return None
     response = cached["response"]
@@ -848,8 +853,10 @@ async def _run_search(
     }
     if (cacheable_results or (response["uncached_sources"] and has_verified_content)) and not temporary_error:
         try:
-            await database.dictionary_search_cache.update_one(
-                {"cache_key": cache_key}, {"$set": cache_document}, upsert=True
+            await store_bounded_cache(
+                database.dictionary_search_cache,
+                {"cache_key": cache_key},
+                cache_document,
             )
         except DuplicateKeyError:
             cached = await _load_cached(database, cache_key, _now())
