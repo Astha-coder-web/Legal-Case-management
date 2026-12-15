@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import backend.legal_sources as legal_sources
-from backend.legal_data import activate_due_law_versions, create_legal_data_router
+from backend.legal_data import _section_snapshot_for_date, activate_due_law_versions, create_legal_data_router
 from backend.legal_import import (
     download_verified_file,
     fetch_checksum_catalog,
@@ -247,6 +247,55 @@ def test_import_normalizes_law_metadata_and_preserves_source_text_exactly():
     assert section["original_text"] == statutory_text
     assert section["current_text"] == statutory_text
     assert section["source_record"]["text"] == statutory_text
+
+
+def test_import_scopes_reused_upstream_section_ids_to_act_and_provision():
+    common = {"title": "Sample Act", "section_id": "section-1", "section_number": "1", "text": "Same wording."}
+    first_law, first_section = normalize_source_record(
+        {**common, "act_id": "central-act", "state": "central", "chapter": "I"},
+        filename="in_central_legislation.parquet", dataset_version="v2026.08.1", imported_at=date(2026, 8, 1),
+    )
+    second_law, second_section = normalize_source_record(
+        {**common, "act_id": "kerala-act", "state": "Kerala", "chapter": "I"},
+        filename="in_kerala_legislation.parquet", dataset_version="v2026.08.1", imported_at=date(2026, 8, 1),
+    )
+    another_provision = normalize_source_record(
+        {**common, "act_id": "central-act", "state": "central", "chapter": "II"},
+        filename="in_central_legislation.parquet", dataset_version="v2026.08.1", imported_at=date(2026, 8, 1),
+    )[1]
+
+    assert first_law["act_id"] != second_law["act_id"]
+    assert first_section["section_id"] != second_section["section_id"]
+    assert first_section["section_id"] != another_provision["section_id"]
+
+
+def test_import_keeps_nested_chunks_of_the_same_parent_section_distinct():
+    common = {
+        "act_id": "central-act", "title": "Sample Act", "state": "central",
+        "chapter": "III", "section_number": "76",
+    }
+    _, first = normalize_source_record(
+        {**common, "chunk_id": "chunk-76-3", "text": "Act: Sample Act | Section 76(3): first provision."},
+        filename="in_central_legislation.parquet", dataset_version="v2026.08.1", imported_at=date(2026, 8, 1),
+    )
+    _, second = normalize_source_record(
+        {**common, "chunk_id": "chunk-76-25", "text": "Act: Sample Act | Section 76(25): second provision."},
+        filename="in_central_legislation.parquet", dataset_version="v2026.08.1", imported_at=date(2026, 8, 1),
+    )
+
+    assert first["provision_number"] == "76(3)"
+    assert second["provision_number"] == "76(25)"
+    assert first["section_id"] != second["section_id"]
+
+
+def test_unreviewed_imported_section_is_not_claimed_as_current_law():
+    section = {"act_id": "sample-act", "section_id": "sample-section", "original_text": "Snapshot wording"}
+    database = SimpleNamespace(legal_update_candidates=Collection())
+
+    result = asyncio.run(_section_snapshot_for_date(database, section, date(2024, 1, 1)))
+
+    assert result["section_status"] == "status_unverified"
+    assert result["historical_snapshot_limit"]
 
 
 def test_dataset_file_selection_excludes_judgments_and_vectors():
@@ -634,6 +683,22 @@ def test_full_text_search_finds_an_act_from_its_provision_wording():
         response = client.get("/api/laws/search?q=cyber+privacy")
     assert response.status_code == 200
     assert [item["act_id"] for item in response.json()["items"]] == ["privacy-act"]
+
+
+def test_full_text_search_requires_all_name_and_year_terms():
+    app, database = make_app(sample_candidate())
+    database.laws.documents.extend([
+        {"_id": ObjectId(), "act_id": "bns", "title": "Bharatiya Nyaya Sanhita, 2023", "short_title": "BNS", "search_text": "Bharatiya Nyaya Sanhita BNS 2023", "jurisdiction_type": "central"},
+        {"_id": ObjectId(), "act_id": "unrelated-2023", "title": "Andhra Pradesh Sample Act, 2023", "search_text": "Andhra Pradesh Sample Act 2023", "jurisdiction_type": "state"},
+        {"_id": ObjectId(), "act_id": "partial-name", "title": "Bharatiya Nyaya Protection Act, 2023", "search_text": "Bharatiya Nyaya Protection Act 2023", "jurisdiction_type": "central"},
+        {"_id": ObjectId(), "act_id": "citation-only", "title": "Citation Sample Act, 2023", "search_text": "Citation Sample Act 2023", "jurisdiction_type": "state"},
+    ])
+    database.law_sections.documents.append({"_id": ObjectId(), "act_id": "citation-only", "section_id": "citation-1", "section_number": "1", "search_text": "Bharatiya Nyaya Sanhita, 2023 is cited here."})
+    with TestClient(app) as client:
+        response = client.get("/api/laws/search?q=Bharatiya+Nyaya+Sanhita%2C+2023")
+
+    assert response.status_code == 200
+    assert [item["act_id"] for item in response.json()["items"]] == ["bns"]
 
 
 def test_batch_import_upserts_without_duplicate_acts_or_sections():

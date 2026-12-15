@@ -183,13 +183,14 @@ def _public_law(document: dict[str, Any]) -> dict[str, Any]:
         "section_count", "record_type", "educational_summary",
     )
     result = {key: _serialise(document[key]) for key in allowed if key in document}
+    result["source_is_official"] = bool(_safe_official_url(document.get("source_url")))
     result["id"] = str(document.get("_id", ""))
     return result
 
 
 def _public_section(document: dict[str, Any]) -> dict[str, Any]:
     allowed = (
-        "section_id", "act_id", "chapter", "section_number", "section_title",
+        "section_id", "act_id", "chapter", "section_number", "provision_number", "section_title",
         "original_text", "current_text", "original_section_text", "current_section_text", "section_status", "original_section_status", "source_url",
         "source_updated_at", "effective_from", "version", "content_hash",
         "effective_to", "original_effective_from", "original_effective_to", "current_version", "dataset_version", "last_imported_at",
@@ -197,6 +198,7 @@ def _public_section(document: dict[str, Any]) -> dict[str, Any]:
         *_LEGAL_DATE_FIELDS,
     )
     result = {key: _serialise(document[key]) for key in allowed if key in document}
+    result["source_is_official"] = bool(_safe_official_url(document.get("source_url")))
     result["id"] = str(document.get("_id", ""))
     return result
 
@@ -387,7 +389,19 @@ def _apply_public_filters(
 ) -> dict[str, Any]:
     clauses: list[dict[str, Any]] = []
     if q.strip():
-        clauses.append({"$text": {"$search": q.strip()}})
+        terms = list(dict.fromkeys(re.findall(r"[\w]+", q.casefold(), flags=re.UNICODE)))
+        if terms:
+            # Mongo text search returns documents containing any search term.
+            # Use its index to anchor candidates, then require every query term
+            # so common words such as "Act" do not flood the result list.
+            clauses.append({"$text": {"$search": max(terms, key=len)}})
+            for term in terms:
+                pattern = rf"\b{re.escape(term)}\b"
+                clauses.append({"$or": [
+                    {"title": {"$regex": pattern, "$options": "i"}},
+                    {"short_title": {"$regex": pattern, "$options": "i"}},
+                    {"search_text": {"$regex": pattern, "$options": "i"}},
+                ]})
     if jurisdiction:
         clauses.append({"jurisdiction_type": jurisdiction})
     if state:
@@ -430,20 +444,57 @@ async def _query_public_laws(
         records = await database.laws.find(law_query).sort("title", ASCENDING).skip(offset).limit(limit).to_list(length=limit)
         return records, total
 
-    # Search full provision text as well as Act metadata, then merge by act_id.
-    title_matches = await database.laws.find(law_query).sort("title", ASCENDING).to_list(length=100_000)
-    matching_act_ids = await database.law_sections.distinct("act_id", {"$text": {"$search": q.strip()}})
+    terms = list(dict.fromkeys(re.findall(r"[\w]+", q.casefold(), flags=re.UNICODE)))
+    if not terms:
+        return [], 0
+    metadata_filters = _apply_public_filters(
+        q="", jurisdiction=jurisdiction, state=state, category=category,
+        year_from=year_from, year_to=year_to, act_status=act_status,
+    )
+    title_clauses: list[dict[str, Any]] = []
+    if terms:
+        title_clauses.append({"$text": {"$search": max(terms, key=len)}})
+        for term in terms:
+            pattern = rf"\b{re.escape(term)}\b"
+            title_clauses.append({"$or": [
+                {"title": {"$regex": pattern, "$options": "i"}},
+                {"short_title": {"$regex": pattern, "$options": "i"}},
+            ]})
+    if metadata_filters:
+        title_clauses.append(metadata_filters)
+    title_query = title_clauses[0] if len(title_clauses) == 1 else {"$and": title_clauses}
+    title_matches = await database.laws.find(title_query).sort("title", ASCENDING).to_list(length=100_000)
+    has_enactment_year = any(term.isdigit() and len(term) == 4 and 1700 <= int(term) <= 2200 for term in terms)
+    is_act_name_query = has_enactment_year and any(term in {"act", "acts", "rules", "regulations", "sanhita", "code"} for term in terms)
+    if is_act_name_query:
+        return title_matches[offset:offset + limit], len(title_matches)
+
+    metadata_matches = await database.laws.find(law_query).sort("title", ASCENDING).to_list(length=100_000)
+
+    section_search_clauses: list[dict[str, Any]] = [{"$text": {"$search": max(terms, key=len)}}] if terms else []
+    for term in terms:
+        pattern = rf"\b{re.escape(term)}\b"
+        section_search_clauses.append({"$or": [
+            {"search_text": {"$regex": pattern, "$options": "i"}},
+            {"current_text": {"$regex": pattern, "$options": "i"}},
+            {"section_title": {"$regex": pattern, "$options": "i"}},
+            {"section_number": {"$regex": pattern, "$options": "i"}},
+        ]})
+    section_search_query = section_search_clauses[0] if len(section_search_clauses) == 1 else {"$and": section_search_clauses}
+    matching_act_ids = await database.law_sections.distinct("act_id", section_search_query)
     section_matches: list[dict[str, Any]] = []
     if matching_act_ids:
-        metadata_filters = _apply_public_filters(
-            q="", jurisdiction=jurisdiction, state=state, category=category,
-            year_from=year_from, year_to=year_to, act_status=act_status,
-        )
         section_law_filter = {"act_id": {"$in": matching_act_ids}}
         section_law_query = {"$and": [section_law_filter, metadata_filters]} if metadata_filters else section_law_filter
         section_matches = await database.laws.find(section_law_query).to_list(length=100_000)
-    merged = {law["act_id"]: law for law in [*title_matches, *section_matches]}
-    records = sorted(merged.values(), key=lambda law: str(law.get("title", "")).casefold())
+    merged: dict[str, tuple[int, dict[str, Any]]] = {}
+    for rank, matches in enumerate((title_matches, metadata_matches, section_matches)):
+        for law in matches:
+            merged.setdefault(law["act_id"], (rank, law))
+    records = [
+        law
+        for _, law in sorted(merged.values(), key=lambda item: (item[0], str(item[1].get("title", "")).casefold()))
+    ]
     return records[offset:offset + limit], len(records)
 
 
@@ -474,7 +525,7 @@ async def _section_snapshot_for_date(database: Any, section: dict[str, Any], as_
         if before_original_start or after_original_end:
             section["section_status"] = "not_in_force"
         else:
-            section["section_status"] = section.get("original_section_status") or "in_force"
+            section["section_status"] = section.get("original_section_status") or "status_unverified"
         if historical:
             section["historical_snapshot_limit"] = "No amendment version is recorded as effective on this date; the imported original is a snapshot, not a complete historical consolidation."
         return section

@@ -38,6 +38,20 @@ class ImportErrorSafe(RuntimeError):
     pass
 
 
+def _provision_locator(text: str, section_number: str) -> str:
+    """Read a nested provision label from the source heading when available."""
+    match = re.search(
+        r"\b(?:section|article|rule|regulation)\s+([\w./-]+(?:\([^)]*\))*)\s*:",
+        text[:1200],
+        re.IGNORECASE,
+    )
+    if not match:
+        return section_number
+    locator = match.group(1).strip()
+    parent = re.split(r"\(", locator, maxsplit=1)[0]
+    return locator if parent.casefold() == section_number.casefold() else section_number
+
+
 def sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
@@ -126,14 +140,20 @@ def normalize_source_record(
     if section_number and original_text:
         chapter = _as_text(record.get("chapter"))
         section_title = _as_text(record.get("section_title"))
-        row_id = _first_text(record, "section_id", "provision_id", "record_id")
-        section_id = row_id or sha256_bytes(f"{act_id}\0{chapter}\0{section_number}".encode("utf-8"))
+        provision_number = _provision_locator(original_text, section_number)
+        row_id = _first_text(record, "chunk_id", "section_id", "provision_id", "record_id")
+        # Upstream row IDs are not globally unique: IDs such as "section-1"
+        # recur across Acts and jurisdictions. Chunk IDs distinguish nested
+        # provisions with the same parent section number; scope them to the Act.
+        section_identity = f"{act_id}\0{chapter}\0{section_number}\0{row_id or provision_number}"
+        section_id = sha256_bytes(section_identity.encode("utf-8"))
         section_hash = sha256_bytes(original_text.encode("utf-8"))
         section = {
             "section_id": section_id,
             "act_id": act_id,
             "chapter": chapter,
             "section_number": section_number,
+            "provision_number": provision_number,
             "section_title": section_title,
             "original_text": original_text,
             "original_section_text": original_text,
@@ -162,7 +182,7 @@ def normalize_source_record(
             "last_imported_at": imported_at,
             "last_verified_at": None,
             "language_code": _as_text(record.get("language_code")) or "en",
-            "search_text": " ".join(value for value in (title, chapter, section_number, section_title, original_text) if value),
+            "search_text": " ".join(value for value in (title, chapter, section_number, provision_number, section_title, original_text) if value),
             "source_dataset": "Open India Law",
             "source_license": "CC BY 4.0",
             "source_record": _mongo_safe(record),
@@ -547,7 +567,30 @@ async def process_initial_batch(
         if section and section["section_id"] in sections_by_id and sections_by_id[section["section_id"]]["current_text"] != section["current_text"]:
             invalid_total += 1
             if len(errors) < 100:
-                errors.append({"file": filename, "row": first_row_number + index, "error": "duplicate section_id has conflicting statutory text"})
+                existing_section = sections_by_id[section["section_id"]]
+                existing_record = existing_section.get("source_record", {})
+                errors.append({
+                    "file": filename,
+                    "row": first_row_number + index,
+                    "error": "duplicate provision identity has conflicting statutory text",
+                    "act_id": section["act_id"],
+                    "chapter": section["chapter"],
+                    "section_number": section["section_number"],
+                    "existing_section_title": existing_section.get("section_title"),
+                    "incoming_section_title": section.get("section_title"),
+                    "source_fields": sorted(record.keys()),
+                    "upstream_section_id": _first_text(record, "section_id", "provision_id", "record_id"),
+                    "existing_title": existing_record.get("title"),
+                    "incoming_title": record.get("title"),
+                    "existing_jurisdiction": existing_record.get("state") or existing_record.get("jurisdiction"),
+                    "incoming_jurisdiction": record.get("state") or record.get("jurisdiction"),
+                    "existing_source_url": existing_section.get("source_url"),
+                    "incoming_source_url": section.get("source_url"),
+                    "existing_text_preview": " ".join(existing_section["current_text"].split())[:320],
+                    "incoming_text_preview": " ".join(section["current_text"].split())[:320],
+                    "existing_text_sha256": sha256_bytes(sections_by_id[section["section_id"]]["current_text"].encode("utf-8")),
+                    "incoming_text_sha256": sha256_bytes(section["current_text"].encode("utf-8")),
+                })
             continue
         valid += 1
         laws_by_act.setdefault(law["act_id"], law)
@@ -590,8 +633,14 @@ async def process_initial_batch(
             section_id = section_ids_in_order[operation_index]
             act_id = section_act_ids[section_id]
             added_by_act[act_id] = added_by_act.get(act_id, 0) + 1
-        for act_id, increment in added_by_act.items():
-            await database.laws.update_one({"act_id": act_id}, {"$inc": {"section_count": increment}})
+        if added_by_act:
+            await database.laws.bulk_write(
+                [
+                    UpdateOne({"act_id": act_id}, {"$inc": {"section_count": increment}})
+                    for act_id, increment in added_by_act.items()
+                ],
+                ordered=False,
+            )
     result["unchanged"] = max(0, section_rows - result["sections_new"])
     return result
 
@@ -724,6 +773,7 @@ async def run_import(args: argparse.Namespace) -> dict[str, Any]:
             "checksum_manifest_sha256": checksum_manifest_hashes.get(version),
             "files": [],
             "records_scanned": 0,
+            "dataset_records_total": 0,
             "records_valid": 0,
             "invalid_records": 0,
             "laws_new": 0,
@@ -750,6 +800,7 @@ async def run_import(args: argparse.Namespace) -> dict[str, Any]:
                 scanned_file = 0
                 stats_file = {"records_scanned": 0, "records_valid": 0, "invalid_records": 0, "laws_new": 0, "sections_new": 0, "unchanged": 0, "candidates": 0, "errors": []}
                 parquet = pq.ParquetFile(path)
+                run_stats["dataset_records_total"] += parquet.metadata.num_rows
                 row_index = 0
                 for batch in parquet.iter_batches(batch_size=args.batch_size):
                     rows = batch.to_pylist()
@@ -832,14 +883,41 @@ async def run_import(args: argparse.Namespace) -> dict[str, Any]:
                         upsert=True,
                     )
                 elif full_import:
+                    section_counts_by_act = {
+                        item["_id"]: item["count"]
+                        for item in await database.law_sections.aggregate([
+                            {"$group": {"_id": "$act_id", "count": {"$sum": 1}}},
+                        ]).to_list(length=100_000)
+                    }
+                    laws_for_count_repair = await database.laws.find({}, {"act_id": 1}).to_list(length=100_000)
+                    if laws_for_count_repair:
+                        await database.laws.bulk_write(
+                            [
+                                UpdateOne(
+                                    {"act_id": law["act_id"]},
+                                    {"$set": {"section_count": section_counts_by_act.get(law["act_id"], 0)}},
+                                )
+                                for law in laws_for_count_repair
+                            ],
+                            ordered=False,
+                        )
+                    run_stats["laws_total"] = await database.laws.count_documents({"source_dataset": "Open India Law", "dataset_version": version})
+                    run_stats["sections_total"] = await database.law_sections.count_documents({"source_dataset": "Open India Law", "dataset_version": version})
                     await database.legal_data_meta.update_one(
                         {"key": "dataset"},
-                        {"$set": {"version": version, "manifest_sha256": run_stats["manifest_sha256"], "checksum_manifest_sha256": run_stats["checksum_manifest_sha256"], "license": DATASET_ATTRIBUTION["license"], "dataset_url": DATASET_ATTRIBUTION["url"], "imported_at": finished, "record_count": run_stats["records_valid"], "imported_files": [entry["file"] for entry in run_stats["files"]]}, "$setOnInsert": {"key": "dataset"}},
+                        {"$set": {"version": version, "manifest_sha256": run_stats["manifest_sha256"], "checksum_manifest_sha256": run_stats["checksum_manifest_sha256"], "license": DATASET_ATTRIBUTION["license"], "dataset_url": DATASET_ATTRIBUTION["url"], "imported_at": finished, "record_count": run_stats["dataset_records_total"], "laws_count": run_stats["laws_total"], "sections_count": run_stats["sections_total"], "imported_files": [entry["file"] for entry in run_stats["files"]]}, "$setOnInsert": {"key": "dataset"}},
                         upsert=True,
                     )
         except Exception as error:
             if database is not None:
-                await database.legal_import_runs.update_one({"run_id": run_id}, {"$set": {"status": "failed", "completed_at": datetime.now(timezone.utc), "error": str(error)[:1000], "file_offsets": resume_state}})
+                try:
+                    await database.legal_import_runs.update_one({"run_id": run_id}, {"$set": {"status": "failed", "completed_at": datetime.now(timezone.utc), "error": str(error)[:1000], "file_offsets": resume_state}})
+                except Exception as state_error:
+                    logger.error(
+                        "Could not mark failed import run %s; its last saved row offsets remain resumable (%s)",
+                        run_id,
+                        str(state_error)[:300],
+                    )
             raise
         finally:
             if mongo_client is not None:

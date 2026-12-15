@@ -167,6 +167,8 @@ python -m backend.legal_import --apply
 
 The first command validates the full current legislation and regulations snapshot without MongoDB writes; its report is saved under `backend\reports`. `--apply` performs an idempotent initial import. To test a small sample first, use `--file in_delhi_legislation.parquet --limit-records 200 --dry-run`; partial imports are marked partial and never become the active complete snapshot. Resume an interrupted apply run with `python -m backend.legal_import --apply --resume-run-id <run_id>`. Use `--propose-updates` after a complete baseline import; it compares a later snapshot and queues differences for review without changing statutory text. Reports and checksum-verified downloads are stored in `backend\reports` and `backend\data\open-india-law`.
 
+Plan MongoDB storage for expanded documents and indexes, not only the compressed Parquet download. The configured Atlas cluster's 512 MB quota blocked writes at 534 MB before this snapshot finished importing. Increase available database storage before resuming the saved import run; the importer is idempotent and can replay its last checkpoint.
+
 Source monitors are independent commands and can also run in a separate scheduler process:
 
 ```powershell
@@ -178,6 +180,8 @@ python -m backend.jobs.scheduler
 ```
 
 The scheduler checks eGazette daily, India Code weekly, the dataset snapshot weekly, and reconciles counts and due approved versions monthly (Asia/Kolkata). Source status and run history are stored in `legal_source_state` and `legal_update_runs`. The official portal adapters detect layout/API failures and record them; a failed check is not a clean bill of health. Confirm adapter health against live official sources in the deployment environment before relying on monitoring coverage.
+
+The Render blueprint deploys `legalsmart-legal-data-scheduler` as a separate worker. Set its `MONGODB_URI` to the same database connection used by the API service and deploy `backend/requirements-legal-data.txt`; the worker downloads Parquet snapshots to its own temporary filesystem as needed. Weekly snapshot comparisons create administrator review candidates and never auto-publish changed statutory text. The imported Open India Law snapshot is not guaranteed complete or current; every record keeps its dataset version and source links, and the UI labels unreviewed wording as an imported snapshot.
 
 The India Code adapter is configured for the portal's DSpace OAI-PMH metadata endpoint and fetches an official linked item/PDF when available; confirm that endpoint against the live portal from the deployment region before relying on coverage. eGazette and India Code extraction identifies document text, stage clues, and section references; it does not determine legal effect or auto-write amendment wording. Scanned PDFs that produce no text require manual verification/OCR by an administrator. Repository deletions remain review candidates and are never interpreted as repeals by themselves.
 

@@ -49,3 +49,16 @@ services:
         value: ""
       - key: GOOGLE_TRANSLATE_API_KEY
         value: ""
+  - type: worker
+    name: legalsmart-legal-data-scheduler
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r backend/requirements-legal-data.txt
+    startCommand: python -m backend.jobs.scheduler
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: MONGODB_DATABASE
+        value: LegalCases
+      - key: MONGODB_URI
+        sync: false
