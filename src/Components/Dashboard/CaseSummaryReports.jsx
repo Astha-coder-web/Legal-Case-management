@@ -255,7 +255,7 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
                     <span>
                       <strong>{item.case_name}</strong>
                       <span className="case-report-case-meta">
-                        {item.case_number && `No. ${item.case_number} · `}{item.client_name} · {item.case_type_other || item.case_type}
+                        {item.case_number && `No. ${item.case_number} · `}{item.crn_number && `CRN: ${item.crn_number} · `}{item.client_name} · {item.case_type_other || item.case_type}
                         {item.court_name && ` · ${item.court_name}`}
                       </span>
                       <span className="case-report-case-meta">

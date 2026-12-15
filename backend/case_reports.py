@@ -262,7 +262,7 @@ async def _build_report(
             if not _matches_text(case.get("court_name"), court):
                 continue
             if search and not any(_matches_text(case.get(field), search) for field in (
-                "case_name", "case_number", "client_name", "case_type", "case_type_other", "court_name", "status", "notes",
+                "case_name", "case_number", "crn_number", "client_name", "case_type", "case_type_other", "court_name", "status", "notes",
             )):
                 continue
 
@@ -299,6 +299,7 @@ async def _build_report(
             "profile_name": profile.get("name", ""),
             "case_name": case.get("case_name", ""),
             "case_number": case.get("case_number", ""),
+            "crn_number": case.get("crn_number", ""),
             "client_name": case.get("client_name", ""),
             "case_type": case.get("case_type", "other"),
             "case_type_other": case.get("case_type_other", ""),

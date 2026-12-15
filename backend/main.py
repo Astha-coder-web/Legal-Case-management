@@ -174,6 +174,7 @@ class CaseCreate(RequestModel):
     case_name: str = Field(min_length=1, max_length=160)
     client_name: str = Field(min_length=1, max_length=100)
     case_number: str = Field(default="", max_length=80)
+    crn_number: str = Field(default="", max_length=80)
     case_type: str = Field(
         default="other",
         pattern=r"^(criminal|civil|family|corporate|property|labor|consumer|other)$",
@@ -198,7 +199,7 @@ class CaseCreate(RequestModel):
             raise ValueError("This field must not be blank")
         return v
 
-    @field_validator("case_number", "court_name")
+    @field_validator("case_number", "crn_number", "court_name")
     @classmethod
     def _strip_optional(cls, v: str) -> str:
         return v.strip()
@@ -780,6 +781,7 @@ async def create_case_record(
         "case_name": body.case_name,
         "client_name": body.client_name,
         "case_number": body.case_number,
+        "crn_number": body.crn_number,
         "case_type": body.case_type,
         "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
         "court_name": body.court_name,
@@ -1780,13 +1782,12 @@ async def update_case(
 
     now = now_utc()
     hearing_at = body.next_hearing_at or body.hearing_at
-    if body.next_hearing_at and body.next_hearing_at <= now:
-        raise HTTPException(422, "Next hearing date must be in the future")
     display = hearing_display_fields(hearing_at, body.hearing_timezone)
     fields = {
         "case_name": body.case_name,
         "client_name": body.client_name,
         "case_number": body.case_number,
+        "crn_number": body.crn_number,
         "case_type": body.case_type,
         "case_type_other": body.case_type_other.strip() if body.case_type == "other" else "",
         "court_name": body.court_name,

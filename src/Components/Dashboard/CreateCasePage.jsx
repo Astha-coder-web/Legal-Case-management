@@ -4,12 +4,6 @@ import { createCasePdf } from './casePdf.js'
 
 const CASE_TYPES = ['criminal', 'civil', 'family', 'corporate', 'property', 'labor', 'consumer', 'other']
 
-function tomorrowDateInput() {
-  const tomorrow = new Date()
-  tomorrow.setDate(tomorrow.getDate() + 1)
-  return new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
-}
-
 export default function CreateCasePage({ clients, members = [], canManageAccess = false, onSave, onCancel, busy, caseItem }) {
   const isEditing = Boolean(caseItem)
   const hasSavedClient = clients.some((c) => c.name === caseItem?.client_name)
@@ -70,6 +64,7 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
                           ? form.get('client-name').trim()
                           : clientChoice,
       case_number:      form.get('case-number').trim(),
+      crn_number:      form.get('crn-number').trim(),
       case_type:        caseType,
       case_type_other:  caseType === 'other' ? form.get('case-type-other').trim() : '',
       court_name:       form.get('court-name').trim(),
@@ -192,6 +187,17 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
           </label>
         </div>
 
+        <label className="workspace-field">
+          <span>CRN number <small>Optional</small></span>
+          <input
+            autoComplete="off"
+            defaultValue={caseItem?.crn_number || ''}
+            maxLength={80}
+            name="crn-number"
+            placeholder="Enter the CRN number"
+          />
+        </label>
+
         <div className="form-field-row">
           {/* Case type */}
           <label className="workspace-field">
@@ -282,7 +288,7 @@ export default function CreateCasePage({ clients, members = [], canManageAccess 
           <div className="form-field-row">
             <label className="workspace-field">
               <span>Next hearing date <small>Optional</small></span>
-              <input min={tomorrowDateInput()} name="next-hearing-date" type="date" />
+              <input name="next-hearing-date" type="date" />
             </label>
             <label className="workspace-field">
               <span>Note for this hearing <small>Optional</small></span>

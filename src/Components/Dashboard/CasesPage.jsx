@@ -22,6 +22,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
     const matchesSearch = [
       item.case_name,
       item.case_number,
+      item.crn_number,
       item.client_name,
       item.case_type,
       item.case_type_other,
@@ -102,7 +103,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
           <input
             aria-label="Search cases"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search by case, number, client, court, or notes"
+            placeholder="Search by case, number, CRN, client, court, or notes"
             type="search"
             value={query}
           />
@@ -114,7 +115,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
           {filteredCases.map((item) => (
             <article className="content-card case-card" key={item.id}>
               <div className="case-card-top">
-                <span className="case-tag">{item.case_number || 'CASE'}</span>
+                <span className="case-tag">{item.case_number || item.crn_number || 'CASE'}</span>
                   <time dateTime={item.hearing_at}>{formatDateTime(item.hearing_at, region)}</time>
               </div>
               <h3>{item.case_name}</h3>
@@ -124,6 +125,7 @@ export default function CasesPage({ cases, clients = [], profiles = [], canCreat
                 <span>{item.case_type_other || item.case_type || 'Other'}</span>
                 <span>{item.status || 'Active'}</span>
                 {item.court_name && <span>{item.court_name}</span>}
+                {item.crn_number && <span>CRN: {item.crn_number}</span>}
               </div>
               {item.notes && <p className="case-notes">{item.notes}</p>}
               {item.attachments?.length > 0 && (

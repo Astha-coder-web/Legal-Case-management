@@ -148,6 +148,7 @@ function buildPages(caseItem) {
   writeSection('Case details')
   writeField('Client', caseItem.client_name)
   writeField('Case number', caseItem.case_number)
+  writeField('CRN number', caseItem.crn_number)
   writeField('Case type', caseItem.case_type_other || caseItem.case_type || 'Other')
   writeField('Court', caseItem.court_name)
   writeField('Status', String(caseItem.status || 'Active').replaceAll('_', ' '))
