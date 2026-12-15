@@ -21,12 +21,9 @@ from fastapi import UploadFile
 
 from backend import config
 from backend.storage.base import StorageService, StoredFile
+from backend.storage.errors import StorageError
 
 logger = logging.getLogger(__name__)
-
-
-class StorageError(Exception):
-    """Raised when a storage operation cannot be completed."""
 
 
 # ---------------------------------------------------------------------------

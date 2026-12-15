@@ -61,7 +61,7 @@ const pageTitles = {
   'create-case': 'Create a case',
   'edit-case': 'Edit case',
   cases: 'All cases',
-  payments: 'Payments & billing',
+  payments: 'Payment Records',
   plans: 'Plans & pricing',
   clients: 'All clients',
   dictionary: 'Dictionary',
@@ -85,10 +85,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [editingReturnPath, setEditingReturnPath] = useState('')
   const [reportReturnState, setReportReturnState] = useState(null)
   const [clients, setClients] = useState([])
-  const [payments, setPayments] = useState([])
-  const [invoices, setInvoices] = useState([])
-  const [transactions, setTransactions] = useState([])
-  const [expenses, setExpenses] = useState([])
   const [profiles, setProfiles] = useState([])
   const [allProfileCases, setAllProfileCases] = useState([])
   const [allProfileClients, setAllProfileClients] = useState([])
@@ -97,7 +93,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   const [profileMembers, setProfileMembers] = useState([])
   const [editingProfileMembers, setEditingProfileMembers] = useState([])
   const [profileTeamOpen, setProfileTeamOpen] = useState(false)
-  const [paymentProviderStatus, setPaymentProviderStatus] = useState({})
   const [caseBillingUsage, setCaseBillingUsage] = useState(null)
   const [caseBillingHistory, setCaseBillingHistory] = useState([])
   const [casePaymentRequest, setCasePaymentRequest] = useState(null)
@@ -154,18 +149,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     const activeProfileData = (profileData.items || []).find(
       (profile) => profile.id === profileData.active_profile_id,
     )
-    const canReadActivePayments = activeProfileData?.owner_id === user?.id
-      || ['read_only', 'read_write'].includes(activeProfileData?.payment_permission)
     const canReadActiveClients = activeProfileData?.owner_id === user?.id
       || ['read_only', 'read_write'].includes(activeProfileData?.client_permission)
-    const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, accountCases, accountClients, profileOverviewData] = await Promise.all([
+    const [loadedCases, loadedClients, billingHistory, accountCases, accountClients, profileOverviewData] = await Promise.all([
       fetchAllPages('/api/cases'),
       canReadActiveClients ? fetchAllPages('/api/clients') : Promise.resolve([]),
-      canReadActivePayments ? fetchAllPages('/api/payments') : Promise.resolve([]),
-      canReadActivePayments ? authRequest('/api/payments/invoices') : Promise.resolve([]),
-      canReadActivePayments ? authRequest('/api/payments/transactions') : Promise.resolve([]),
-      canReadActivePayments ? authRequest('/api/payments/expenses?include_voided=true') : Promise.resolve([]),
-      canReadActivePayments ? authRequest('/api/payments/provider-status') : Promise.resolve({}),
       authRequest('/api/billing/history'),
       fetchAllPages('/api/cases?all_profiles=true'),
       fetchAllPages('/api/clients?all_profiles=true'),
@@ -173,11 +161,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     ])
     setCases(loadedCases)
     setClients(loadedClients)
-    setPayments(loadedPayments)
-    setInvoices(loadedInvoices)
-    setTransactions(loadedTransactions)
-    setExpenses(loadedExpenses)
-    setPaymentProviderStatus(providerStatus)
     setCaseBillingUsage(billingUsage)
     setCaseBillingHistory(billingHistory)
     setProfiles(profileData.items || [])
@@ -574,10 +557,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     }
   }
 
-  async function savePayment(data, onSaved) {
-    if (await saveRecord('/api/payments', data, 'Payment record saved.')) onSaved?.()
-  }
-
   async function saveDictionaryBookmark(itemType, itemId) {
     setError('')
     setNotice('')
@@ -632,24 +611,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
         )
       case 'payments':
         return <PaymentsPage
-          busy={saving}
-          billingHistory={caseBillingHistory}
-          billingUsage={caseBillingUsage}
-          cases={cases}
+          key={activeProfile?.id || 'no-profile'}
           clients={clients}
           profile={activeProfile}
           teamMembers={profileMembers}
           canReadPayments={isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.payment_permission)}
           canWritePayments={isActiveProfileOwner || activeProfile?.payment_permission === 'read_write'}
-          expenses={expenses}
-          invoices={invoices}
-          onSave={savePayment}
-          onRefresh={loadWorkspace}
-          payments={payments}
-          providerStatus={paymentProviderStatus}
-          preferences={settings?.payment_preferences}
-          region={settings?.language_preferences}
-          transactions={transactions}
+          lawyerName={settings?.profile?.firm_name || settings?.organization?.firm_name || user?.name || activeProfile?.name || ''}
         />
       case 'clients':
         return <ClientsPage busy={saving} clients={clients} onSave={saveClient} />
@@ -661,7 +629,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
       case 'knowledge':
         return <KnowledgeHubPage />
       case 'legal-review':
-        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} initialReportState={reportReturnState} onNavigate={setPage} payments={payments} profiles={profiles} region={settings?.language_preferences} />
+        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} initialReportState={reportReturnState} onNavigate={setPage} profiles={profiles} region={settings?.language_preferences} />
       case 'translate-pdf':
         return <PdfTranslatorPage />
       case 'settings':
@@ -680,49 +648,13 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           <DashboardHome
             cases={cases}
             clients={clients}
-            invoices={invoices}
             initialReportState={reportReturnState}
             profiles={profiles}
                 onEditCase={(item, reportState) => openCaseEditor(item, '/dashboard', reportState)}
             onNavigate={setPage}
-            payments={payments}
             region={settings?.language_preferences}
           />
         )
-    }
-  }
-
-  async function updatePayment(paymentId, data, onSaved) {
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      await authRequest(`/api/payments/${paymentId}`, {
-        method: 'PUT',
-        body: JSON.stringify(data),
-      })
-      await loadWorkspace()
-      setNotice('Payment record updated.')
-      onSaved?.()
-      return true
-    } catch (saveError) {
-      setError(saveError.message)
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function deletePayment(paymentId) {
-    if (!window.confirm('Remove this payment record?')) return
-    setError('')
-    setNotice('')
-    try {
-      await authRequest(`/api/payments/${paymentId}`, { method: 'DELETE' })
-      await loadWorkspace()
-      setNotice('Payment record voided.')
-    } catch (err) {
-      setError(err.message)
     }
   }
 
@@ -874,7 +806,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 canCreateCase={canCreateCase}
                 initialReportState={reportReturnState}
                 profiles={profiles}
-                payments={payments}
                 onEditCase={(item, reportState) => openCaseEditor(item, '/dashboard', reportState)}
                 onNavigate={handleNavigate}
               />
@@ -930,30 +861,17 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                   />
             } />
             <Route path="payments" element={
-              <PaymentsPage
-                busy={saving}
-                billingHistory={caseBillingHistory}
-                billingUsage={caseBillingUsage}
-                cases={cases}
+                <PaymentsPage
+                key={activeProfile?.id || 'no-profile'}
                 clients={clients}
                 profile={activeProfile}
                 teamMembers={profileMembers}
                 canReadPayments={isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.payment_permission)}
                 canWritePayments={isActiveProfileOwner || activeProfile?.payment_permission === 'read_write'}
-                expenses={expenses}
-                invoices={invoices}
-                onRefresh={loadWorkspace}
-                preferences={settings?.payment_preferences}
-                providerStatus={paymentProviderStatus}
-                region={settings?.language_preferences}
-                onSave={savePayment}
-                onUpdate={updatePayment}
-                onDelete={deletePayment}
-                payments={payments}
-                transactions={transactions}
+                lawyerName={settings?.profile?.firm_name || settings?.organization?.firm_name || user?.name || activeProfile?.name || ''}
               />
             } />
-            <Route path="plans" element={<PlansPage onSelectPlan={(plan) => beginPlanPurchase(plan)} usage={caseBillingUsage} />} />
+            <Route path="plans" element={<PlansPage billingHistory={caseBillingHistory} onRefresh={loadWorkspace} onSelectPlan={(plan) => beginPlanPurchase(plan)} usage={caseBillingUsage} />} />
             <Route path="clients" element={
               <ClientsPage
                 busy={saving}

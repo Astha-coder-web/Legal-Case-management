@@ -415,7 +415,7 @@ class FakeDatabase:
             "invoice_counters", "invoices", "knowledge_bookmarks", "knowledge_lessons",
             "knowledge_progress", "knowledge_terms", "knowledge_usage",
             "payment_audit", "payment_orders", "payment_refunds", "payment_webhook_events",
-            "pending_case_requests", "plan_purchase_orders", "razorpayx_accounts",
+            "payment_records", "pending_case_requests", "plan_purchase_orders", "razorpayx_accounts",
             "razorpayx_payouts", "razorpayx_webhook_events",
         ):
             setattr(self, name, FakeCollection())

@@ -9,6 +9,7 @@ const permissionOptions = [
 
 const defaultPermissions = {
   case_permission: 'no_access',
+  client_permission: 'no_access',
   payment_permission: 'no_access',
 }
 
@@ -148,6 +149,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
     setError('')
     setEditPermissions({
       case_permission: member.case_permission || member.permission || 'no_access',
+      client_permission: member.client_permission || 'no_access',
       payment_permission: member.payment_permission || 'no_access',
     })
     setEditingMember(member)
@@ -264,6 +266,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
                 <tr>
                   <th scope="col">Team member</th>
                   <th scope="col">Case access</th>
+                  <th scope="col">Client access</th>
                   <th scope="col">Payment access</th>
                   <th scope="col"><span className="sr-only">Actions</span></th>
                 </tr>
@@ -271,6 +274,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
               <tbody>
                 {members.map((member) => {
                   const casePermission = member.case_permission || member.permission || 'no_access'
+                  const clientPermission = member.client_permission || 'no_access'
                   const paymentPermission = member.payment_permission || 'no_access'
                   return (
                     <tr key={member.id}>
@@ -291,6 +295,18 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
                       id={`case-access-${member.id}`}
                       onChange={(event) => saveMemberPermission(member, 'case_permission', event.target.value)}
                       value={casePermission}
+                    >
+                      {permissionOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </td>
+                  <td data-label="Client access">
+                    <label className="sr-only" htmlFor={`client-access-${member.id}`}>Client access for {member.name || member.email}</label>
+                    <select
+                      className={`profile-team-permission-select ${permissionClass(clientPermission)}`}
+                      disabled={busy}
+                      id={`client-access-${member.id}`}
+                      onChange={(event) => saveMemberPermission(member, 'client_permission', event.target.value)}
+                      value={clientPermission}
                     >
                       {permissionOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
@@ -394,6 +410,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
                 <div className="profile-team-permission-grid">
                   {[
                     ['case_permission', 'Case access'],
+                    ['client_permission', 'Client access'],
                     ['payment_permission', 'Payment access'],
                   ].map(([field, label]) => (
                     <label key={field}>
@@ -435,6 +452,7 @@ export default function ProfileTeamDialog({ profileId, profileName, open, onClos
             <div className="profile-team-permission-grid">
               {[
                 ['case_permission', 'Case access'],
+                ['client_permission', 'Client access'],
                 ['payment_permission', 'Payment access'],
               ].map(([field, label]) => (
                 <label key={field}>

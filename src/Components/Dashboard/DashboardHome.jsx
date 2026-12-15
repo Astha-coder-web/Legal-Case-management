@@ -60,8 +60,6 @@ function statusLabel(item, hearingDay, today) {
 export default function DashboardHome({
   cases,
   clients,
-  payments,
-  invoices = [],
   onNavigate,
   onEditCase,
   initialReportState = null,
@@ -119,25 +117,6 @@ export default function DashboardHome({
   }, {})
 
   const selectedDateCases = casesByDate[selectedDate] || []
-  const pendingByCurrency = payments
-    .filter((payment) => payment.status === 'pending')
-    .reduce((totals, payment) => ({
-      ...totals,
-      [payment.currency]: (totals[payment.currency] || 0) + payment.amount_cents,
-    }), {})
-  const invoiceOutstanding = invoices.reduce((total, invoice) => total + Number(invoice.outstanding_amount_paise || 0), 0)
-  if (invoiceOutstanding > 0) pendingByCurrency.INR = (pendingByCurrency.INR || 0) + invoiceOutstanding
-  const pendingDisplay = Object.keys(pendingByCurrency).length
-    ? Object.entries(pendingByCurrency).map(([currency, cents]) => new Intl.NumberFormat(region?.number_format || 'en-IN', {
-      style: 'currency', currency, maximumFractionDigits: 0,
-    }).format(cents / 100)).join(' · ')
-    : new Intl.NumberFormat(region?.number_format || 'en-IN', {
-      style: 'currency', currency: region?.currency || 'INR', maximumFractionDigits: 0,
-    }).format(0)
-  const pendingCents = payments
-    .filter((p) => p.status === 'pending')
-    .reduce((sum, p) => sum + p.amount_cents, 0)
-
   function moveMonth(offset) {
     setDisplayedMonth((m) => new Date(m.getFullYear(), m.getMonth() + offset, 1))
     setSelectedDate('')
@@ -280,18 +259,6 @@ export default function DashboardHome({
           <span className="stat-label">CLIENTS</span>
           <strong>{clients.length}</strong>
           <button type="button" onClick={() => onNavigate('clients')}>View directory <span aria-hidden="true">→</span></button>
-        </article>
-        <article className="stat-card">
-          <span className="stat-label">PENDING PAYMENTS</span>
-          <strong>{pendingDisplay}</strong>
-          <strong>
-            {new Intl.NumberFormat(undefined, {
-              style: 'currency',
-              currency: 'USD',
-              maximumFractionDigits: 0,
-            }).format(pendingCents / 100)}
-          </strong>
-          <button type="button" onClick={() => onNavigate('payments')}>Open ledger <span aria-hidden="true">→</span></button>
         </article>
       </div>
 

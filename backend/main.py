@@ -10,7 +10,7 @@ Phase 1 implementation:
   - Pagination for cases, clients, payments, reminders
   - Client CRUD (create, read, update, delete)
   - Payment CRUD (create, read, update, void)
-  - Razorpay order creation, verification, webhooks
+  - Manual payment records and invoice PDFs; Razorpay is reserved for LegalSmart plan billing
   - Centralised error handling and structured logging
   - Audit logging for important events
 """
@@ -64,13 +64,14 @@ from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_inde
 from backend.indian_laws import create_indian_laws_router, ensure_indian_law_indexes
 from backend.mongodb_errors import handle_mongodb_error, redact_mongo_error_message
 from backend.pdf_translator import create_pdf_translator_router
-from backend.payments import create_payments_router, ensure_payment_indexes
-from backend.razorpayx_payouts import create_razorpayx_payout_router, ensure_razorpayx_indexes
+from backend.payments import ensure_payment_indexes
+from backend.payment_records import create_payment_records_router, ensure_payment_record_indexes
 from backend.payment_access import payment_record_query
 from backend.session_indexes import remove_legacy_session_index
 from backend.subscription_access import require_feature_access
 from backend.services.audit import log_event
 from backend.storage.factory import get_storage_service
+from backend.storage.errors import StorageError
 from backend.translation import create_translation_router
 from backend.push_notifications import (
     create_push_router,
@@ -304,12 +305,6 @@ class PaymentUpdate(BaseModel):
         if v is not None:
             return require_utc(v)
         return v
-
-
-class RazorpayVerifyRequest(BaseModel):
-    razorpay_order_id: str
-    razorpay_payment_id: str
-    razorpay_signature: str
 
 
 # ---------------------------------------------------------------------------
@@ -938,7 +933,7 @@ async def lifespan(app: FastAPI):
             await ensure_default_profile(database, existing_user)
         await ensure_user_payment_index(database.payments)
         await ensure_payment_indexes(database)
-        await ensure_razorpayx_indexes(database)
+        await ensure_payment_record_indexes(database)
         await reminders_database.reminders.create_index(
             [("status", ASCENDING), ("hearing_at", ASCENDING)],
             name="scheduled_reminders",
@@ -1034,16 +1029,7 @@ app.include_router(
 app.include_router(
     create_push_router(get_database, current_user, _csrf_check)
 )
-app.include_router(
-    create_payments_router(
-        get_database,
-        current_user,
-        require_admin,
-        is_admin_user,
-        require_plan_feature,
-    )
-)
-app.include_router(create_razorpayx_payout_router(get_database, current_user))
+app.include_router(create_payment_records_router(get_database, current_user, _csrf_check))
 app.include_router(
     # English and legal dictionary lookups are included in the free plan.
     create_dictionary_router(
@@ -1084,9 +1070,6 @@ async def validate_mutating_request_origin(request: Request, call_next):
         request.url.path.startswith("/api/")
         and request.method in {"POST", "PUT", "PATCH", "DELETE"}
         and request.url.path not in {
-            "/api/payments/webhook",
-            "/api/payments/webhooks/razorpay",
-            "/api/payments/razorpayx/webhook",
             "/api/billing/razorpay/webhook",
         }
         and not is_allowed_origin(request)
@@ -1954,7 +1937,6 @@ async def upload_case_attachments(
 
     try:
         for upload in files:
-            from backend.storage.cloudinary_service import StorageError
             try:
                 sf = await storage.upload(upload, folder=folder)
             except StorageError as exc:
@@ -2546,151 +2528,3 @@ async def mark_reminder_delivered(
     if not result.modified_count:
         # Either already delivered or doesn't belong to this user — treat as 404
         raise HTTPException(404, "Reminder not found")
-
-
-# ---------------------------------------------------------------------------
-# Razorpay — payment gateway
-# ---------------------------------------------------------------------------
-
-@app.post(
-    "/api/payments/razorpay/verify",
-    dependencies=[Depends(require_plan_feature("payment_management"))],
-)
-async def razorpay_verify_payment(
-    request: Request,
-    body: RazorpayVerifyRequest,
-    user: Annotated[dict[str, Any], Depends(current_user)],
-    db: Annotated[Any, Depends(_get_db)],
-) -> dict[str, Any]:
-    _csrf_check(request)
-    profile = await get_active_profile(db, user)
-    if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
-        raise HTTPException(403, "You do not have write access to payments in this profile")
-    payment = await db.payments.find_one({
-        "razorpay_order_id": body.razorpay_order_id,
-        "payment_type": "razorpay",
-        "$or": [
-            {"profile_id": profile["_id"]},
-            {"user_id": user["_id"], "profile_id": {"$exists": False}},
-        ],
-    })
-    if not payment:
-        raise HTTPException(404, "Payment order not found")
-    if payment.get("status") == "paid":
-        raise HTTPException(409, "Payment has already been verified.")
-
-    from backend.services.razorpay_service import (
-        RazorpayError,
-        RazorpayNotConfigured,
-        get_razorpay_service,
-    )
-    try:
-        rzp = get_razorpay_service()
-    except RazorpayNotConfigured:
-        raise HTTPException(503, "Payment gateway not configured.") from None
-    if not rzp.verify_payment_signature(
-        body.razorpay_order_id,
-        body.razorpay_payment_id,
-        body.razorpay_signature,
-    ):
-        await log_event(
-            db,
-            event="razorpay_verification_failed",
-            user_id=user["_id"],
-            details={"razorpay_order_id": body.razorpay_order_id},
-        )
-        raise HTTPException(400, "Payment signature verification failed.")
-    try:
-        provider_payment = rzp.fetch_payment(body.razorpay_payment_id)
-    except RazorpayError:
-        raise HTTPException(502, "Razorpay could not confirm the payment status") from None
-    if provider_payment.get("id") != body.razorpay_payment_id or provider_payment.get("status") != "captured":
-        raise HTTPException(400, "Razorpay has not confirmed a captured payment.")
-
-    updated = await db.payments.update_one(
-        {"_id": payment["_id"], "status": "pending"},
-        {"$set": {
-            "status": "paid",
-            "razorpay_payment_id": body.razorpay_payment_id,
-            "verified_at": now_utc(),
-        }},
-    )
-    if not updated.modified_count:
-        raise HTTPException(409, "Payment has already been verified.")
-    await log_event(
-        db,
-        event="razorpay_payment_verified",
-        user_id=user["_id"],
-        details={
-            "razorpay_order_id": body.razorpay_order_id,
-            "razorpay_payment_id": body.razorpay_payment_id,
-        },
-    )
-    return {"status": "paid", "payment_id": str(payment["_id"])}
-
-
-@app.post("/api/payments/razorpay/webhook")
-async def razorpay_webhook(
-    request: Request,
-    db: Annotated[Any, Depends(_get_db)],
-) -> JSONResponse:
-    import json
-
-    from backend.services.razorpay_service import (
-        RazorpayError,
-        RazorpayNotConfigured,
-        get_razorpay_service,
-    )
-
-    raw_body = await request.body()
-    signature = request.headers.get("X-Razorpay-Signature", "")
-    try:
-        rzp = get_razorpay_service()
-    except RazorpayNotConfigured:
-        return JSONResponse({"status": "gateway_not_configured"}, status_code=503)
-    try:
-        if not rzp.verify_webhook_signature(raw_body, signature):
-            return JSONResponse({"status": "invalid_signature"}, status_code=400)
-    except RazorpayError:
-        return JSONResponse({"status": "webhook_secret_not_configured"}, status_code=503)
-
-    try:
-        event_data = json.loads(raw_body)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return JSONResponse({"status": "invalid_json"}, status_code=400)
-    event_id = event_data.get("id")
-    event_type = event_data.get("event")
-    if not event_id or not event_type:
-        return JSONResponse({"status": "missing_fields"}, status_code=400)
-    try:
-        await db.webhook_events.insert_one({
-            "event_id": event_id,
-            "event_type": event_type,
-            "received_at": now_utc(),
-        })
-    except DuplicateKeyError:
-        return JSONResponse({"status": "already_processed"})
-
-    entity = event_data.get("payload", {}).get("payment", {}).get("entity", {})
-    order_id = entity.get("order_id")
-    payment_id = entity.get("id")
-    if order_id and event_type == "payment.captured":
-        await db.payments.update_one(
-            {"razorpay_order_id": order_id, "payment_type": "razorpay"},
-            {"$set": {
-                "status": "paid",
-                "razorpay_payment_id": payment_id,
-                "verified_at": now_utc(),
-            }},
-        )
-    elif order_id and event_type == "payment.failed":
-        await db.payments.update_one(
-            {"razorpay_order_id": order_id, "payment_type": "razorpay", "status": "pending"},
-            {"$set": {"status": "failed", "razorpay_payment_id": payment_id}},
-        )
-    elif order_id and event_type == "order.paid":
-        await db.payments.update_one(
-            {"razorpay_order_id": order_id, "payment_type": "razorpay"},
-            {"$set": {"status": "paid", "verified_at": now_utc()}},
-        )
-    return JSONResponse({"status": "ok"})

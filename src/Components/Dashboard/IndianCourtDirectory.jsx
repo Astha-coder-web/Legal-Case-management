@@ -1,27 +1,29 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
+  consumeCourtDirectoryReturnState,
   COURT_DIRECTORY_SOURCES,
   COURT_REGIONS,
   COURT_STATES,
-  EXTERNAL_LINK_ATTRIBUTES,
   INDIAN_HIGH_COURTS,
   filterIndianHighCourts,
   getCourtServiceLinks,
+  saveCourtDirectoryReturnState,
 } from '../../data/indianHighCourts.js'
 
 const regionLabels = Object.fromEntries(COURT_REGIONS.map(({ id, label }) => [id, label]))
 
-function ServiceLinkGroup({ court, service }) {
+function ServiceLinkGroup({ court, service, onCourtNavigation }) {
   return (
     <div className="court-service">
       <dt>{service.label}</dt>
       <dd>
         {service.links.length ? service.links.map((link) => (
           <a
-            {...EXTERNAL_LINK_ATTRIBUTES}
-            aria-label={service.label + ' for ' + court.name + (link.label ? ': ' + link.label : '') + ' (opens in a new tab)'}
+            aria-label={service.label + ' for ' + court.name + (link.label ? ': ' + link.label : '')}
             href={link.url}
             key={link.url}
+            onClick={() => onCourtNavigation(court.id)}
           >
             <span>{link.label}</span>
             <span aria-hidden="true" className="court-service-arrow">↗</span>
@@ -32,11 +34,11 @@ function ServiceLinkGroup({ court, service }) {
   )
 }
 
-function CourtCard({ court }) {
+function CourtCard({ court, selected, onCourtNavigation }) {
   const services = getCourtServiceLinks(court)
 
   return (
-    <article className="content-card court-card">
+    <article aria-current={selected ? 'location' : undefined} className={`content-card court-card${selected ? ' is-selected' : ''}`}>
       <header className="court-card-heading">
         <div>
           <span className="knowledge-badge">{regionLabels[court.region]}</span>
@@ -60,24 +62,76 @@ function CourtCard({ court }) {
         )}
       </dl>
       <dl className="court-services">
-        {services.map((service) => <ServiceLinkGroup court={court} key={service.id} service={service} />)}
+        {services.map((service) => <ServiceLinkGroup court={court} key={service.id} onCourtNavigation={onCourtNavigation} service={service} />)}
       </dl>
     </article>
   )
 }
 
 export default function IndianCourtDirectory() {
-  const [query, setQuery] = useState('')
-  const [region, setRegion] = useState('all')
-  const [stateName, setStateName] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const query = searchParams.get('courtQuery') || ''
+  const requestedRegion = searchParams.get('courtRegion')
+  const region = COURT_REGIONS.some(({ id }) => id === requestedRegion) ? requestedRegion : 'all'
+  const stateName = region === 'state' ? searchParams.get('courtState') || '' : ''
+  const [selectedCourtId, setSelectedCourtId] = useState(() => searchParams.get('court') || '')
   const courts = useMemo(
     () => filterIndianHighCourts(INDIAN_HIGH_COURTS, query, region, stateName),
     [query, region, stateName],
   )
 
+  useEffect(() => {
+    const currentUrl = () => `${window.location.pathname}${window.location.search}`
+    const savePosition = () => {
+      try {
+        saveCourtDirectoryReturnState(window.sessionStorage, currentUrl(), window.scrollY)
+      } catch {
+        // Browser storage may be disabled; the URL still preserves the selected filters.
+      }
+    }
+    const restorePosition = (event) => {
+      try {
+        const saved = consumeCourtDirectoryReturnState(window.sessionStorage, currentUrl())
+        if (saved && !event?.persisted) {
+          window.requestAnimationFrame(() => window.scrollTo(0, saved.scrollY))
+        }
+      } catch {
+        // Keep the browser's native scroll restoration when storage is unavailable.
+      }
+    }
+
+    window.addEventListener('pagehide', savePosition)
+    window.addEventListener('pageshow', restorePosition)
+    restorePosition()
+    return () => {
+      window.removeEventListener('pagehide', savePosition)
+      window.removeEventListener('pageshow', restorePosition)
+    }
+  }, [])
+
+  function updateFilters(updates) {
+    const next = new URLSearchParams(window.location.search)
+    next.set('hub', 'courts')
+    next.delete('court')
+    for (const [key, value] of Object.entries(updates)) {
+      if (value) next.set(key, value)
+      else next.delete(key)
+    }
+    setSelectedCourtId('')
+    setSearchParams(next, { replace: true })
+  }
+
   function selectRegion(nextRegion) {
-    setRegion(nextRegion)
-    setStateName('')
+    updateFilters({ courtRegion: nextRegion, courtState: '' })
+  }
+
+  function rememberCourtNavigation(courtId) {
+    const url = new URL(window.location.href)
+    url.searchParams.set('hub', 'courts')
+    if (courtId) url.searchParams.set('court', courtId)
+    else url.searchParams.delete('court')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    setSelectedCourtId(courtId || '')
   }
 
   return (
@@ -92,7 +146,7 @@ export default function IndianCourtDirectory() {
           <input
             aria-label="Search by court name, state, city, or bench"
             maxLength={100}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => updateFilters({ courtQuery: event.target.value })}
             placeholder="Search a court, state, city, or bench…"
             type="search"
             value={query}
@@ -114,7 +168,7 @@ export default function IndianCourtDirectory() {
         {region === 'state' && (
           <label className="knowledge-select court-state-select">
             Choose a state or Union territory
-            <select aria-label="Choose a state or Union territory" onChange={(event) => setStateName(event.target.value)} value={stateName}>
+            <select aria-label="Choose a state or Union territory" onChange={(event) => updateFilters({ courtState: event.target.value })} value={stateName}>
               <option value="">All states and Union territories</option>
               {COURT_STATES.map((state) => <option key={state} value={state}>{state}</option>)}
             </select>
@@ -126,7 +180,7 @@ export default function IndianCourtDirectory() {
       </div>
       {courts.length > 0 ? (
         <div className="court-directory-grid">
-          {courts.map((court) => <CourtCard court={court} key={court.id} />)}
+          {courts.map((court) => <CourtCard court={court} key={court.id} onCourtNavigation={rememberCourtNavigation} selected={selectedCourtId === court.id} />)}
         </div>
       ) : (
         <div className="content-card knowledge-state court-directory-empty" role="status">
@@ -135,9 +189,9 @@ export default function IndianCourtDirectory() {
         </div>
       )}
       <p className="court-directory-sources">
-        Court list and seat information: <a {...EXTERNAL_LINK_ATTRIBUTES} href={COURT_DIRECTORY_SOURCES.seatsAndJurisdiction}>Supreme Court of India</a>
-        {' · '}High Court directory: <a {...EXTERNAL_LINK_ATTRIBUTES} href={COURT_DIRECTORY_SOURCES.courtList}>eCommittee, Supreme Court of India</a>
-        {' · '}Court services: <a {...EXTERNAL_LINK_ATTRIBUTES} href={COURT_DIRECTORY_SOURCES.courtServices}>eCourts High Court Services</a>
+        Court list and seat information: <a href={COURT_DIRECTORY_SOURCES.seatsAndJurisdiction} onClick={() => rememberCourtNavigation('')}>Supreme Court of India</a>
+        {' · '}High Court directory: <a href={COURT_DIRECTORY_SOURCES.courtList} onClick={() => rememberCourtNavigation('')}>eCommittee, Supreme Court of India</a>
+        {' · '}Court services: <a href={COURT_DIRECTORY_SOURCES.courtServices} onClick={() => rememberCourtNavigation('')}>eCourts High Court Services</a>
       </p>
     </section>
   )

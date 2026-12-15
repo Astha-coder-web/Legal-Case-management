@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import DuplicateKeyError
 
 from backend.dictionary_search import WIKIMEDIA_USER_AGENT
 from backend.dictionary_sources.common import get_with_retry, normalized_title, plain_text, safe_official_url, wikimedia_headers
@@ -319,6 +320,48 @@ def create_indian_laws_router(
         rows = await database.saved_laws.find({"user_id": user["_id"]}).sort("saved_at", DESCENDING).limit(100).to_list(length=100)
         return {"items": [_public_saved_law(row) for row in rows], "total": len(rows)}
 
+    @router.get("/saved/summaries")
+    async def list_saved_law_summaries(
+        response: Response,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        response.headers["Cache-Control"] = "private, no-store"
+        rows = await database.saved_laws.find({"user_id": user["_id"]}).sort("saved_at", DESCENDING).limit(100).to_list(length=100)
+        descriptions: dict[int, str] = {}
+        if rows:
+            try:
+                await consume_quota(database, user, "saved-summaries")
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(8.0, connect=3.0),
+                    follow_redirects=True,
+                    headers={"Accept": "application/json"},
+                ) as client:
+                    for offset in range(0, len(rows), 50):
+                        page_ids = rows[offset:offset + 50]
+                        payload = await wiki_request(client, {
+                            "action": "query",
+                            "format": "json",
+                            "formatversion": "2",
+                            "pageids": "|".join(str(row["page_id"]) for row in page_ids),
+                            "redirects": "1",
+                            "prop": "extracts",
+                            "exintro": "1",
+                            "explaintext": "1",
+                            "exchars": "420",
+                        })
+                        pages = payload.get("query", {}).get("pages", [])
+                        for page in pages if isinstance(pages, list) else []:
+                            if isinstance(page, dict) and isinstance(page.get("pageid"), int):
+                                descriptions[page["pageid"]] = plain_text(page.get("extract", ""), max_length=360)
+            except HTTPException as error:
+                logger.info("Saved law summaries unavailable status=%s", error.status_code)
+        items = [
+            {**_public_saved_law(row), "description": descriptions.get(row["page_id"], "")}
+            for row in rows
+        ]
+        return {"items": items, "total": len(items)}
+
     @router.put("/saved", status_code=status.HTTP_200_OK)
     async def save_law(
         body: SaveLawRequest,
@@ -327,24 +370,25 @@ def create_indian_laws_router(
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         save_key = f"{user['_id']}:{body.page_id}"
-        await database.saved_laws.update_one(
-            {"save_key": save_key},
-            {
-                "$set": {
-                    "title": body.title,
-                    "wikipedia_url": str(body.wikipedia_url),
-                    "updated_at": now,
-                },
-                "$setOnInsert": {
-                    "save_key": save_key,
-                    "user_id": user["_id"],
-                    "page_id": body.page_id,
-                    "saved_at": now,
-                    "progress_percent": 0,
-                },
+        update = {
+            "$set": {
+                "title": body.title,
+                "wikipedia_url": str(body.wikipedia_url),
+                "updated_at": now,
             },
-            upsert=True,
-        )
+            "$setOnInsert": {
+                "save_key": save_key,
+                "user_id": user["_id"],
+                "page_id": body.page_id,
+                "saved_at": now,
+                "progress_percent": 0,
+            },
+        }
+        try:
+            await database.saved_laws.update_one({"save_key": save_key}, update, upsert=True)
+        except DuplicateKeyError:
+            # A concurrent save can race the upsert; the unique key keeps one row.
+            await database.saved_laws.update_one({"save_key": save_key}, {"$set": update["$set"]})
         saved = await database.saved_laws.find_one({"save_key": save_key})
         return _public_saved_law(saved)
 

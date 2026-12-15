@@ -106,10 +106,25 @@ export const INDIAN_HIGH_COURTS = [
 export const COURT_STATES = [...new Set(INDIAN_HIGH_COURTS.flatMap(({ states }) => states))]
   .sort((left, right) => left.localeCompare(right))
 
-export const EXTERNAL_LINK_ATTRIBUTES = Object.freeze({
-  target: '_blank',
-  rel: 'noopener noreferrer',
-})
+export const COURT_DIRECTORY_RETURN_KEY = 'legalsmart-court-directory-return-v1'
+
+export function saveCourtDirectoryReturnState(storage, url, scrollY) {
+  if (!storage || typeof url !== 'string' || !Number.isFinite(scrollY)) return
+  storage.setItem(COURT_DIRECTORY_RETURN_KEY, JSON.stringify({ url, scrollY: Math.max(0, scrollY) }))
+}
+
+export function consumeCourtDirectoryReturnState(storage, url) {
+  if (!storage) return null
+  const raw = storage.getItem(COURT_DIRECTORY_RETURN_KEY)
+  if (!raw) return null
+  storage.removeItem(COURT_DIRECTORY_RETURN_KEY)
+  try {
+    const saved = JSON.parse(raw)
+    return saved?.url === url && Number.isFinite(saved.scrollY) ? saved : null
+  } catch {
+    return null
+  }
+}
 
 export function filterIndianHighCourts(courts, query = '', region = 'all', stateName = '') {
   const tokens = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)

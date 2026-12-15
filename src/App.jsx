@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useAuth } from './Auth/useAuth.js'
 import { authRequest } from './Auth/authApi.js'
 import { onForegroundMessage } from './notifications/firebaseClient.js'
@@ -7,7 +7,6 @@ import Login from './Components/Login.jsx'
 import Signup from './Components/Signup.jsx'
 import ThemeToggle from './Components/ThemeToggle.jsx'
 import Dashboard from './Components/Dashboard/Dashboard.jsx'
-import PublicPaymentPage from './Components/PublicPaymentPage.jsx'
 import './App.css'
 
 const authLayoutClasses = {
@@ -70,11 +69,6 @@ function AuthShell({ children, theme, onToggleTheme }) {
       </section>
     </main>
   )
-}
-
-function PublicPaymentRoute() {
-  const { token } = useParams()
-  return <PublicPaymentPage token={token} />
 }
 
 function dashboardDestination(state) {
@@ -228,7 +222,6 @@ export default function App() {
 
   return (
     <Routes>
-      <Route path="/pay/:token" element={<PublicPaymentRoute />} />
       <Route path="/login" element={user
         ? <Navigate to={dashboardDestination(location.state)} replace />
         : <AuthShell onToggleTheme={toggleTheme} theme={theme}><Login /></AuthShell>} />

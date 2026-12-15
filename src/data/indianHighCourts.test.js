@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  consumeCourtDirectoryReturnState,
+  COURT_DIRECTORY_RETURN_KEY,
   COURT_REGIONS,
   COURT_STATES,
-  EXTERNAL_LINK_ATTRIBUTES,
   HIGH_COURT_SERVICES_URL,
   INDIAN_HIGH_COURTS,
   filterIndianHighCourts,
   getCourtServiceLinks,
+  saveCourtDirectoryReturnState,
 } from './indianHighCourts.js'
 
 test('directory includes all 25 distinct High Courts', () => {
@@ -48,7 +50,7 @@ test('every court exposes five service categories and unavailable boards are exp
   assert.deepEqual(getCourtServiceLinks(INDIAN_HIGH_COURTS.find(({ id }) => id === 'kerala'))[0].links, [])
 })
 
-test('directory destinations use court/eCourts hosts and safe new-tab attributes', () => {
+test('directory destinations use official court and eCourts hosts', () => {
   const allowedHosts = new Set([new URL(HIGH_COURT_SERVICES_URL).hostname])
   for (const court of INDIAN_HIGH_COURTS) {
     allowedHosts.add(new URL(court.officialWebsite).hostname)
@@ -65,13 +67,31 @@ test('directory destinations use court/eCourts hosts and safe new-tab attributes
       }
     }
   }
-
-  assert.deepEqual(EXTERNAL_LINK_ATTRIBUTES, { target: '_blank', rel: 'noopener noreferrer' })
 })
 
-test('rendered court directory links open in a safe new browser tab', async () => {
+test('court return state stores and restores scroll position once for the same URL', () => {
+  const values = new Map()
+  const storage = {
+    getItem: (key) => values.get(key) || null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  }
+  const url = '/dashboard/knowledge?hub=courts&courtRegion=central&courtQuery=Madhya+Pradesh&court=madhya-pradesh'
+
+  saveCourtDirectoryReturnState(storage, url, 742)
+  assert.ok(values.has(COURT_DIRECTORY_RETURN_KEY))
+  assert.deepEqual(consumeCourtDirectoryReturnState(storage, url), { url, scrollY: 742 })
+  assert.equal(consumeCourtDirectoryReturnState(storage, url), null)
+
+  saveCourtDirectoryReturnState(storage, url, 900)
+  assert.equal(consumeCourtDirectoryReturnState(storage, '/dashboard/knowledge?hub=courts'), null)
+  assert.equal(values.has(COURT_DIRECTORY_RETURN_KEY), false)
+})
+
+test('rendered court links use same-tab navigation and URL state restores the selected board', async () => {
   const { default: React } = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
+  const { MemoryRouter } = await import('react-router-dom')
   const { createServer } = await import('vite')
   const vite = await createServer({
     appType: 'custom',
@@ -81,14 +101,37 @@ test('rendered court directory links open in a safe new browser tab', async () =
 
   try {
     const { default: IndianCourtDirectory } = await vite.ssrLoadModule('/src/Components/Dashboard/IndianCourtDirectory.jsx')
-    const markup = renderToStaticMarkup(React.createElement(IndianCourtDirectory))
+    const initialEntries = ['/dashboard/knowledge?hub=courts&courtRegion=central&courtQuery=Madhya+Pradesh&court=madhya-pradesh']
+    const markup = renderToStaticMarkup(React.createElement(MemoryRouter, { initialEntries }, React.createElement(IndianCourtDirectory)))
     const anchorCount = (markup.match(/<a\b/g) || []).length
     const newTabCount = (markup.match(/target="_blank"/g) || []).length
-    const safeRelCount = (markup.match(/rel="noopener noreferrer"/g) || []).length
 
     assert.ok(anchorCount > 0)
-    assert.equal(newTabCount, anchorCount)
-    assert.equal(safeRelCount, anchorCount)
+    assert.equal(newTabCount, 0)
+    assert.match(markup, /value="Madhya Pradesh"/)
+    assert.match(markup, /class="content-card court-card is-selected"/)
+    assert.match(markup, /href="https:\/\/www\.mphc\.gov\.in\/display-board"/)
+  } finally {
+    await vite.close()
+  }
+})
+
+test('Knowledge Hub restores its active Live Court Boards tab from the URL', async () => {
+  const { default: React } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { MemoryRouter } = await import('react-router-dom')
+  const { createServer } = await import('vite')
+  const vite = await createServer({ appType: 'custom', logLevel: 'silent', server: { middlewareMode: true } })
+
+  try {
+    const { default: KnowledgeHubPage } = await vite.ssrLoadModule('/src/Components/Dashboard/KnowledgeHubPage.jsx')
+    const markup = renderToStaticMarkup(React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/dashboard/knowledge?hub=courts&courtRegion=central'] },
+      React.createElement(KnowledgeHubPage),
+    ))
+    assert.match(markup, /aria-selected="true"[^>]*>Live Court Boards<\/button>/)
+    assert.match(markup, /aria-label="Indian Court Directory"/)
   } finally {
     await vite.close()
   }

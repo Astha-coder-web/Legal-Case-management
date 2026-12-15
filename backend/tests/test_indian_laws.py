@@ -131,6 +131,59 @@ def test_saved_law_keeps_only_reference_and_reading_progress(api):
         "save_key", "user_id", "page_id", "title", "wikipedia_url", "saved_at", "updated_at", "progress_percent", "_id",
     }
     assert client.delete("/api/knowledge/laws/saved/123").status_code == 204
+    assert client.get("/api/knowledge/laws/saved").json()["total"] == 0
+
+
+def test_saved_law_summaries_are_live_and_not_stored(api, monkeypatch):
+    client, database, *_ = api
+    signup_and_login(client)
+    client.put("/api/knowledge/laws/saved", json={
+        "page_id": 123,
+        "title": "Information Technology Act, 2000",
+        "wikipedia_url": "https://en.wikipedia.org/wiki/Information_Technology_Act,_2000",
+    })
+
+    async def wiki_get(_client, _url, *, params, **_kwargs):
+        assert params["pageids"] == "123"
+        return httpx.Response(200, request=httpx.Request("GET", _url), json={"query": {"pages": [{
+            "pageid": 123,
+            "extract": "The Act gives legal recognition to electronic records and signatures.",
+        }]}})
+
+    monkeypatch.setattr(indian_laws.httpx, "AsyncClient", FakeWikiClient)
+    monkeypatch.setattr(indian_laws, "get_with_retry", wiki_get)
+    response = client.get("/api/knowledge/laws/saved/summaries")
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert "electronic records" in response.json()["items"][0]["description"]
+    assert "description" not in database.saved_laws.documents[0]
+    assert "article_text" not in database.saved_laws.documents[0]
+
+
+def test_saved_laws_are_idempotent_private_and_persist_after_login(api):
+    client, database, *_ = api
+    signup_and_login(client)
+    payload = {
+        "page_id": 123,
+        "title": "Information Technology Act, 2000",
+        "wikipedia_url": "https://en.wikipedia.org/wiki/Information_Technology_Act,_2000",
+    }
+
+    first = client.put("/api/knowledge/laws/saved", json=payload)
+    repeated = client.put("/api/knowledge/laws/saved", json=payload)
+    assert first.status_code == repeated.status_code == 200
+    assert first.json()["saved_at"] == repeated.json()["saved_at"]
+    assert len(database.saved_laws.documents) == 1
+
+    assert client.post("/api/auth/logout").status_code == 204
+    signup_and_login(client, email="other@example.com", name="Other User")
+    assert client.get("/api/knowledge/laws/saved").json()["total"] == 0
+
+    assert client.post("/api/auth/logout").status_code == 204
+    login = client.post("/api/auth/login", json={"email": "avery@example.com", "password": "correct-horse-battery"})
+    assert login.status_code == 200
+    assert client.get("/api/knowledge/laws/saved").json()["total"] == 1
 
 
 def test_wikipedia_failure_returns_a_safe_gateway_error(api, monkeypatch):

@@ -850,6 +850,8 @@ class TestAttachments:
 # ===========================================================================
 
 class TestRazorpay:
+    pytestmark = pytest.mark.skip(reason="Lawyer-client payment gateway endpoints were removed")
+
     """Tests run with Razorpay credentials mocked to avoid real API calls."""
 
     def _mock_rzp(self, monkeypatch):

@@ -50,7 +50,7 @@ The repository includes `vercel.json` for the Vite build and React Router deep l
    - Razorpay: start with test credentials, set `RAZORPAY_ENVIRONMENT=test` and `RAZORPAY_MODE=test`, and configure the Razorpay webhook URL as `https://api.example.com/api/payments/webhooks/razorpay`. Switch to live credentials only after end-to-end test payments and webhook signature verification succeed. Set `RAZORPAYX_CREDENTIAL_ENCRYPTION_KEY` to a generated Fernet key before enabling stored payout accounts.
    - Firebase: add the Web app's public values to Vercel. Upload the Admin service-account JSON in Render **Environment → Secret Files** as `firebase-service-account.json`, then set `FIREBASE_SERVICE_ACCOUNT_FILE=/etc/secrets/firebase-service-account.json` and `FIREBASE_PROJECT_ID` in Render. The push worker needs a continuously running API process.
    - LibreTranslate: deploy it as a private service, then set `LIBRETRANSLATE_URL` and optional `LIBRETRANSLATE_API_KEY` in Render. Do not expose this service publicly without access controls.
-5. The FastAPI app runs the case-reminder scheduler inside its API process and uses MongoDB leases to coordinate instances. Keep the Render API on an always-on plan for reminder delivery. The separate legal-data sync jobs described below need their own worker or cron schedule; they are not started automatically by the web service.
+5. The FastAPI app runs the case-reminder scheduler inside its API process and uses MongoDB leases to coordinate instances. Keep the Render API on an always-on plan for reminder delivery. Indian Laws uses on-demand Wikipedia search and does not require a separate legislation import worker.
 
 Before using the deployed site, verify `/api/health`, sign-up/login, profile and team permissions, case creation (including court name), and a test-mode payment/webhook. The code and deployment templates are prepared, but production integrations still require your own service accounts, domains, and credentials.
 
@@ -142,6 +142,13 @@ LegalSmart uses Firebase Cloud Messaging (FCM) Web Push for the existing case-he
 2. On a supported device, sign in, open **Settings → Notifications**, select **Enable push on this device**, and grant the browser permission. Select **Send test notification** to verify Firebase delivery without waiting for a reminder.
 3. Create or edit a case with a future hearing time. Ensure **Push hearing reminders** is enabled in notification preferences. Close the site tab and wait until the hearing time; the backend scheduler should deliver the private-by-default reminder independently of the browser page.
 4. Select the delivered notification. LegalSmart opens the authenticated case route and loads the case through the normal owner-scoped API; notification payloads do not contain case details. Test separately on Android and an installed iOS web app if both platforms are required.
+
+## Payment Records
+
+- Payment Records is a profile-scoped diary for lawyers to manually record payments made or received outside LegalSmart. Saving a record does not initiate, detect, track, or verify a financial transaction.
+- Authorized profile members can search and manage payment records according to the profile's payment permission. Case-level payment permissions remain independent from case access.
+- Invoices are saved as structured records and rendered as PDFs when requested; generated PDFs are not stored in MongoDB. Creating an invoice does not create a payment record.
+- Razorpay remains configured for LegalSmart's own subscription billing and verification. It is not used to process lawyer-client payments recorded in this section.
 
 ## Legal Knowledge Hub
 
