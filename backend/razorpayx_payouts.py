@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pymongo import ASCENDING, DESCENDING
 from pymongo.errors import DuplicateKeyError
+from backend.payment_access import get_payment_profile, payment_record_query
 
 logger = logging.getLogger(__name__)
 PAYOUTS_URL = "https://api.razorpay.com/v1"
@@ -393,6 +394,9 @@ async def ensure_razorpayx_indexes(database: Any) -> None:
     await database.razorpayx_payouts.create_index(
         [("lawyer_id", ASCENDING), ("created_at", DESCENDING)], name="lawyer_razorpayx_payouts_created",
     )
+    await database.razorpayx_payouts.create_index(
+        [("lawyer_id", ASCENDING), ("profile_id", ASCENDING), ("created_at", DESCENDING)], name="profile_razorpayx_payouts_created",
+    )
     await database.razorpayx_webhook_events.create_index(
         [("lawyer_id", ASCENDING), ("environment", ASCENDING), ("event_id", ASCENDING)],
         unique=True, name="unique_lawyer_razorpayx_event",
@@ -409,8 +413,10 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
-        test_account = await _account_for_user(database, user["_id"], "test")
-        live_account = await _account_for_user(database, user["_id"], "live")
+        profile = await get_payment_profile(database, user)
+        owner_id = profile["owner_id"]
+        test_account = await _account_for_user(database, owner_id, "test")
+        live_account = await _account_for_user(database, owner_id, "live")
         primary_account = test_account or live_account
         return {
             "provider": "razorpayx",
@@ -431,6 +437,8 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
+        profile = await get_payment_profile(database, user, write=True)
+        owner_id = profile["owner_id"]
         key_id = body.key_id.strip()
         environment = "test" if key_id.startswith("rzp_test_") else "live" if key_id.startswith("rzp_live_") else ""
         if not environment:
@@ -445,7 +453,7 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
             raise HTTPException(status_code=422, detail="RazorpayX could not authenticate these API credentials")
         now = _now()
         account = {
-            "lawyer_id": user["_id"],
+            "lawyer_id": owner_id,
             "key_id": key_id,
             "environment": environment,
             "account_number_encrypted": fernet.encrypt(account_number.encode()).decode("ascii"),
@@ -456,9 +464,9 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
             "updated_at": now,
         }
         await database.razorpayx_accounts.update_one(
-            {"lawyer_id": user["_id"], "environment": environment}, {"$set": account}, upsert=True,
+            {"lawyer_id": owner_id, "environment": environment}, {"$set": account}, upsert=True,
         )
-        logger.info("RazorpayX payout account connected lawyer_id=%s environment=%s", str(user["_id"]), environment)
+        logger.info("RazorpayX payout account connected lawyer_id=%s environment=%s", str(owner_id), environment)
         return {"provider": "razorpayx", **_safe_account(account)}
 
     @router.get("/api/payments/payouts")
@@ -466,7 +474,9 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
     ) -> list[dict[str, Any]]:
-        rows = await database.razorpayx_payouts.find({"lawyer_id": user["_id"]}).sort("created_at", DESCENDING).to_list(length=2000)
+        profile = await get_payment_profile(database, user)
+        scope = await payment_record_query(database, profile, "lawyer_id")
+        rows = await database.razorpayx_payouts.find(scope).sort("created_at", DESCENDING).to_list(length=2000)
         return [_public_payout(item) for item in rows]
 
     @router.post("/api/payments/payouts", status_code=status.HTTP_201_CREATED)
@@ -479,7 +489,9 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         key = (idempotency_key or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{4,36}", key):
             raise HTTPException(status_code=400, detail="A 4 to 36 character payout idempotency key is required")
-        account = await _account_for_user(database, user["_id"], body.environment)
+        profile = await get_payment_profile(database, user, write=True)
+        owner_id = profile["owner_id"]
+        account = await _account_for_user(database, owner_id, body.environment)
         if not account:
             raise HTTPException(status_code=409, detail=f"Connect your RazorpayX {body.environment} account before making this payout")
         if body.environment == "live" and not body.confirm_live_payout:
@@ -488,10 +500,10 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
             raise HTTPException(status_code=422, detail="This payout account is in test mode")
         if body.environment == "test" and body.amount_paise > MAX_TEST_PAYOUT_PAISE:
             raise HTTPException(status_code=422, detail="RazorpayX test payouts are limited to ₹10,000")
-        fingerprint = _payout_fingerprint(body, user["_id"])
-        key_hash = hashlib.sha256(f"{user['_id']}:{key}".encode()).hexdigest()
+        fingerprint = _payout_fingerprint(body, profile["_id"])
+        key_hash = hashlib.sha256(f"{profile['_id']}:{user['_id']}:{key}".encode()).hexdigest()
         existing = await database.razorpayx_payouts.find_one({
-            "lawyer_id": user["_id"], "idempotency_key_hash": key_hash,
+            "lawyer_id": owner_id, "profile_id": profile["_id"], "idempotency_key_hash": key_hash,
         })
         if existing:
             if existing.get("payload_fingerprint") != fingerprint:
@@ -504,7 +516,7 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
 
         case = None
         if body.case_id:
-            case = await database.cases.find_one({"_id": ObjectId(body.case_id), "user_id": user["_id"]})
+            case = await database.cases.find_one({"_id": ObjectId(body.case_id), "profile_id": profile["_id"]})
             if not case:
                 raise HTTPException(status_code=404, detail="Case not found")
         local_id = ObjectId()
@@ -513,7 +525,9 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         now = _now()
         payout = {
             "_id": local_id,
-            "lawyer_id": user["_id"],
+            "lawyer_id": owner_id,
+            "profile_id": profile["_id"],
+            "created_by": user["_id"],
             "idempotency_key_hash": key_hash,
             "payload_fingerprint": fingerprint,
             "provider_idempotency_key": secrets.token_urlsafe(24)[:32],
@@ -538,7 +552,7 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         try:
             await database.razorpayx_payouts.insert_one(payout)
         except DuplicateKeyError:
-            existing = await database.razorpayx_payouts.find_one({"lawyer_id": user["_id"], "idempotency_key_hash": key_hash})
+            existing = await database.razorpayx_payouts.find_one({"lawyer_id": owner_id, "profile_id": profile["_id"], "idempotency_key_hash": key_hash})
             if not existing:
                 raise HTTPException(status_code=409, detail="Payout request is being reconciled") from None
             if existing.get("payload_fingerprint") != fingerprint:
@@ -547,8 +561,8 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
                 return _public_payout(existing)
             return _public_payout(await _submit_payout(database, existing, account))
         await database.payment_audit.insert_one({
-            "lawyer_id": user["_id"], "actor_id": user["_id"], "event": "razorpayx_payout_requested",
-            "entity_id": str(local_id), "details": {"amount_paise": body.amount_paise, "environment": body.environment},
+            "lawyer_id": owner_id, "actor_id": user["_id"], "event": "razorpayx_payout_requested",
+            "entity_id": str(local_id), "details": {"amount_paise": body.amount_paise, "environment": body.environment, "profile_id": str(profile["_id"])},
             "created_at": now,
         })
         result = await _submit_payout(database, payout, account)
@@ -564,12 +578,14 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
             local_id = ObjectId(payout_id)
         except (TypeError, ValueError):
             raise HTTPException(status_code=404, detail="Payout record not found") from None
-        payout = await database.razorpayx_payouts.find_one({"_id": local_id, "lawyer_id": user["_id"]})
+        profile = await get_payment_profile(database, user)
+        scope = await payment_record_query(database, profile, "lawyer_id")
+        payout = await database.razorpayx_payouts.find_one({"$and": [{"_id": local_id}, scope]})
         if not payout:
             raise HTTPException(status_code=404, detail="Payout record not found")
         if not payout.get("razorpay_payout_id"):
             return _public_payout(payout)
-        account = await _account_for_user(database, user["_id"], payout.get("environment", "test"))
+        account = await _account_for_user(database, profile["owner_id"], payout.get("environment", "test"))
         if not account:
             raise HTTPException(status_code=409, detail="Reconnect the RazorpayX account to refresh payout status")
         response = await _razorpayx_request(
@@ -584,14 +600,16 @@ def create_razorpayx_payout_router(get_database: Any, current_user: Any) -> APIR
         user: dict[str, Any] = user_dependency,
         database: Any = database_dependency,
     ) -> dict[str, Any]:
+        profile = await get_payment_profile(database, user, write=True)
+        scope = await payment_record_query(database, profile, "lawyer_id")
         try:
             local_id = ObjectId(payout_id)
         except (TypeError, ValueError):
             raise HTTPException(status_code=404, detail="Payout record not found") from None
-        payout = await database.razorpayx_payouts.find_one({"_id": local_id, "lawyer_id": user["_id"]})
+        payout = await database.razorpayx_payouts.find_one({"$and": [{"_id": local_id}, scope]})
         if not payout or payout.get("gateway_status") not in {"needs_reconciliation", "submitting"} or not payout.get("provider_payload_encrypted"):
             raise HTTPException(status_code=409, detail="This payout is not eligible for a safe retry")
-        account = await _account_for_user(database, user["_id"], payout.get("environment", "test"))
+        account = await _account_for_user(database, profile["owner_id"], payout.get("environment", "test"))
         if not account:
             raise HTTPException(status_code=409, detail="Reconnect the RazorpayX account before retrying")
         claimed = await database.razorpayx_payouts.update_one(

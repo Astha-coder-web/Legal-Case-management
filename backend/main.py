@@ -64,7 +64,9 @@ from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_inde
 from backend.indian_laws import create_indian_laws_router, ensure_indian_law_indexes
 from backend.mongodb_errors import handle_mongodb_error, redact_mongo_error_message
 from backend.pdf_translator import create_pdf_translator_router
-from backend.payments import create_payments_router
+from backend.payments import create_payments_router, ensure_payment_indexes
+from backend.razorpayx_payouts import create_razorpayx_payout_router, ensure_razorpayx_indexes
+from backend.payment_access import payment_record_query
 from backend.session_indexes import remove_legacy_session_index
 from backend.subscription_access import require_feature_access
 from backend.services.audit import log_event
@@ -933,6 +935,8 @@ async def lifespan(app: FastAPI):
         for existing_user in users:
             await ensure_default_profile(database, existing_user)
         await ensure_user_payment_index(database.payments)
+        await ensure_payment_indexes(database)
+        await ensure_razorpayx_indexes(database)
         await reminders_database.reminders.create_index(
             [("status", ASCENDING), ("hearing_at", ASCENDING)],
             name="scheduled_reminders",
@@ -1037,6 +1041,7 @@ app.include_router(
         require_plan_feature,
     )
 )
+app.include_router(create_razorpayx_payout_router(get_database, current_user))
 app.include_router(
     # English and legal dictionary lookups are included in the free plan.
     create_dictionary_router(
@@ -2359,12 +2364,7 @@ async def list_payments(
     profile = await get_active_profile(db, user)
     if not await can_read_profile_resource(db, profile["_id"], user, "payment"):
         raise HTTPException(403, "You do not have read access to payments in this profile")
-    query: dict[str, Any] = {
-        "$or": [
-            {"profile_id": profile["_id"]},
-            {"user_id": user["_id"], "profile_id": {"$exists": False}},
-        ]
-    }
+    query = {"$and": [await payment_record_query(db, profile, "user_id"), {"user_id": {"$exists": True}}]}
 
     if cursor:
         try:
@@ -2424,13 +2424,7 @@ async def get_payment(
     profile = await get_active_profile(db, user)
     if not await can_read_profile_resource(db, profile["_id"], user, "payment"):
         raise HTTPException(403, "You do not have read access to payments in this profile")
-    doc = await db.payments.find_one({
-        "_id": oid,
-        "$or": [
-            {"profile_id": profile["_id"]},
-            {"user_id": user["_id"], "profile_id": {"$exists": False}},
-        ],
-    })
+    doc = await db.payments.find_one({"$and": [{"_id": oid}, await payment_record_query(db, profile, "user_id"), {"user_id": {"$exists": True}}]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     return _serialize(doc)
@@ -2454,13 +2448,7 @@ async def update_payment(
     profile = await get_active_profile(db, user)
     if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
         raise HTTPException(403, "You do not have write access to payments in this profile")
-    doc = await db.payments.find_one({
-        "_id": oid,
-        "$or": [
-            {"profile_id": profile["_id"]},
-            {"user_id": user["_id"], "profile_id": {"$exists": False}},
-        ],
-    })
+    doc = await db.payments.find_one({"$and": [{"_id": oid}, await payment_record_query(db, profile, "user_id"), {"user_id": {"$exists": True}}]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     if doc.get("payment_type") == "razorpay":
@@ -2499,15 +2487,9 @@ async def delete_payment(
     _csrf_check(request)
     oid = _parse_object_id(payment_id, "Payment")
     profile = await get_active_profile(db, user)
-    if not await can_manage_profile(db, profile["_id"], user):
-        raise HTTPException(403, "Only the profile owner or an authorized administrator can void payments")
-    doc = await db.payments.find_one({
-        "_id": oid,
-        "$or": [
-            {"profile_id": profile["_id"]},
-            {"user_id": user["_id"], "profile_id": {"$exists": False}},
-        ],
-    })
+    if not await can_write_profile_resource(db, profile["_id"], user, "payment"):
+        raise HTTPException(403, "You do not have write access to payments in this profile")
+    doc = await db.payments.find_one({"$and": [{"_id": oid}, await payment_record_query(db, profile, "user_id"), {"user_id": {"$exists": True}}]})
     if not doc:
         raise HTTPException(404, "Payment not found")
     await db.payments.update_one(

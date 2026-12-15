@@ -54,7 +54,9 @@ function describeApiError(response, payload, rawBody, path, method) {
   const requestPath = path.split(/[?#]/, 1)[0]
   const isAuthenticationRequest = requestPath.startsWith('/api/auth/')
   const apiName = isAuthenticationRequest ? 'authentication API' : 'LegalSmart API'
-  const requestLabel = PUBLIC_AUTH_PATHS.has(requestPath) || requestPath.startsWith('/api/translator/')
+  const requestLabel = response.status >= 500
+    || PUBLIC_AUTH_PATHS.has(requestPath)
+    || requestPath.startsWith('/api/translator/')
     ? `${method} ${requestPath}`
     : ''
   const requestContext = requestLabel ? ` (${requestLabel})` : ''

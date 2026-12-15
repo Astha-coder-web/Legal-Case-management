@@ -346,3 +346,45 @@
 @media (max-width: 620px) {
   .money-movement-actions { grid-template-columns: 1fr; }
 }
+
+.money-movement-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.money-movement-action { border-radius: 12px; }
+.money-activity-row { cursor: pointer; transition: background .16s ease; }
+.money-activity-row:hover, .money-activity-row:focus-visible { background: #fcfaf5; outline: none; }
+.finance-status-direction { background: #f4f1e9; color: #74613a; }
+.finance-status-successful, .finance-status-processed { background: #edf4ea; color: #547153; }
+.finance-status-recorded { background: #eef1f2; color: #647078; }
+.finance-status-overdue, .finance-status-failed, .finance-status-rejected { background: #f8ece8; color: #a45f4c; }
+.finance-status-refunded, .finance-status-cancelled, .finance-status-voided { background: #eef1f2; color: #66747a; }
+.finance-status-overdue, .finance-status-needs_reconciliation, .finance-status-captured_unapplied { background: #f6f0e5; color: #917342; }
+.finance-date-filter { display: flex; align-items: center; gap: 7px; color: var(--finance-muted); font-size: 10px; }
+.finance-date-filter input { min-height: 36px; padding: 0 8px; border: 1px solid var(--finance-line); border-radius: 8px; background: #fff; color: var(--finance-ink); font: inherit; }
+.payment-access-message { max-width: 560px; margin: 24px auto; padding: 24px; }
+.payment-access-message h2 { margin: 8px 0; color: var(--finance-ink); }
+.payment-access-message p { color: var(--finance-muted); }
+.payout-review-card .finance-detail-summary { margin: 16px 0; }
+:root[data-theme='dark'] .money-activity-row:hover,
+:root[data-theme='dark'] .money-activity-row:focus-visible { background: #19170f; }
+:root[data-theme='dark'] .finance-status-direction,
+:root[data-theme='dark'] .finance-status-recorded,
+:root[data-theme='dark'] .finance-status-cancelled,
+:root[data-theme='dark'] .finance-status-voided { background: #25251f; color: #ddd4a8; }
+:root[data-theme='dark'] .finance-status-successful,
+:root[data-theme='dark'] .finance-status-processed { background: #1a2a19; color: #c2e0b8; }
+:root[data-theme='dark'] .finance-status-overdue,
+:root[data-theme='dark'] .finance-status-failed,
+:root[data-theme='dark'] .finance-status-rejected { background: #2e1a15; color: #efb5a3; }
+:root[data-theme='dark'] .finance-date-filter input { border-color: #51451b; background: #171717; color: #e4dfc7; }
+:root[data-theme='dark'] .payment-access-message { border-color: #39331d; background: #111; }
+:root[data-theme='dark'] .payment-access-message h2 { color: #f7fafc; }
+
+@media (max-width: 760px) {
+  .money-movement-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .finance-date-filter { width: 100%; justify-content: space-between; }
+  .finance-date-filter input { flex: 1; }
+}
+@media (max-width: 480px) {
+  .money-movement-stats { grid-template-columns: 1fr; }
+  .finance-date-filter { width: 100%; }
+  .finance-date-filter input { width: 65%; }
+}

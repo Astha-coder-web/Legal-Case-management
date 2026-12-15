@@ -154,16 +154,18 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     const activeProfileData = (profileData.items || []).find(
       (profile) => profile.id === profileData.active_profile_id,
     )
+    const canReadActivePayments = activeProfileData?.owner_id === user?.id
+      || ['read_only', 'read_write'].includes(activeProfileData?.payment_permission)
     const canReadActiveClients = activeProfileData?.owner_id === user?.id
       || ['read_only', 'read_write'].includes(activeProfileData?.client_permission)
     const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, accountCases, accountClients, profileOverviewData] = await Promise.all([
       fetchAllPages('/api/cases'),
       canReadActiveClients ? fetchAllPages('/api/clients') : Promise.resolve([]),
-      fetchAllPages('/api/payments'),
-      authRequest('/api/payments/invoices'),
-      authRequest('/api/payments/transactions'),
-      authRequest('/api/payments/expenses?include_voided=true'),
-      authRequest('/api/payments/provider-status'),
+      canReadActivePayments ? fetchAllPages('/api/payments') : Promise.resolve([]),
+      canReadActivePayments ? authRequest('/api/payments/invoices') : Promise.resolve([]),
+      canReadActivePayments ? authRequest('/api/payments/transactions') : Promise.resolve([]),
+      canReadActivePayments ? authRequest('/api/payments/expenses?include_voided=true') : Promise.resolve([]),
+      canReadActivePayments ? authRequest('/api/payments/provider-status') : Promise.resolve({}),
       authRequest('/api/billing/history'),
       fetchAllPages('/api/cases?all_profiles=true'),
       fetchAllPages('/api/clients?all_profiles=true'),
@@ -635,6 +637,10 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           billingUsage={caseBillingUsage}
           cases={cases}
           clients={clients}
+          profile={activeProfile}
+          teamMembers={profileMembers}
+          canReadPayments={isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.payment_permission)}
+          canWritePayments={isActiveProfileOwner || activeProfile?.payment_permission === 'read_write'}
           expenses={expenses}
           invoices={invoices}
           onSave={savePayment}
@@ -930,6 +936,10 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 billingUsage={caseBillingUsage}
                 cases={cases}
                 clients={clients}
+                profile={activeProfile}
+                teamMembers={profileMembers}
+                canReadPayments={isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.payment_permission)}
+                canWritePayments={isActiveProfileOwner || activeProfile?.payment_permission === 'read_write'}
                 expenses={expenses}
                 invoices={invoices}
                 onRefresh={loadWorkspace}
