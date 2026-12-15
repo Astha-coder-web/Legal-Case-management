@@ -68,6 +68,7 @@ const serviceSpecs = [
     env: {
       ...process.env,
       FRONTEND_ORIGINS: [...frontendOrigins].join(','),
+      PUBLIC_APP_URL: process.env.PUBLIC_APP_URL || process.env.FRONTEND_URL || `http://localhost:${ports.frontend}`,
     },
     cwd: projectRoot,
     timeout: 120_000,

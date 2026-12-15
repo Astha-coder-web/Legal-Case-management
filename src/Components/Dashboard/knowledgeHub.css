@@ -62,16 +62,6 @@
   gap: 8px;
 }
 
-.knowledge-feature-lock {
-  padding: 4px 7px;
-  border: 1px solid rgba(178, 125, 60, 0.35);
-  border-radius: 999px;
-  color: #946b36;
-  background: rgba(178, 125, 60, 0.08);
-  font-size: 9px;
-  font-weight: 700;
-}
-
 .knowledge-feature-card h3 {
   margin: 18px 0 7px;
   color: var(--workspace-ink);
@@ -402,6 +392,60 @@
   .knowledge-learning-layout { grid-template-columns: minmax(0, 1fr); }
 }
 
+.indian-laws-panel { display: grid; gap: 14px; }
+.indian-laws-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 14px; }
+.indian-laws-search input { min-width: 0; min-height: 46px; border: 1px solid var(--workspace-line); border-radius: 9px; padding: 0 13px; background: var(--workspace-card); color: var(--workspace-ink); font: inherit; font-size: 14px; }
+.indian-laws-search input:focus-visible { outline: 3px solid rgb(118 83 27 / 18%); border-color: var(--knowledge-accent); }
+.indian-laws-search .compact-button { min-height: 46px; padding-inline: 20px; }
+.indian-laws-disclaimer { margin: 0; color: var(--workspace-muted); font-size: 12px; line-height: 1.55; }
+.indian-laws-suggestion { margin: 0; color: var(--workspace-muted); font-size: 13px; }
+.indian-laws-suggestion button,
+.indian-law-saved-title { border: 0; padding: 0; background: transparent; color: var(--knowledge-accent); cursor: pointer; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+.indian-law-result-heading,
+.indian-law-article-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.indian-law-result-heading > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.indian-law-relevance { color: var(--workspace-muted); font-size: 11px; }
+.indian-law-result h4 { margin: 9px 0 0; font-size: 16px; line-height: 1.4; }
+.indian-law-article { display: grid; gap: 14px; min-width: 0; padding: clamp(16px, 3vw, 24px); }
+.indian-law-article-heading h3 { margin: 5px 0 0; overflow-wrap: anywhere; }
+.indian-law-introduction { margin: 0; color: var(--workspace-ink); font-size: 14px; line-height: 1.75; }
+.indian-law-topics { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.indian-law-topics section { border: 1px solid var(--workspace-border); border-radius: 8px; padding: 10px 12px; }
+.indian-law-topics h4 { margin: 0 0 5px; font-size: 12px; }
+.indian-law-topics ul,
+.indian-law-outline ul { margin: 0; padding-left: 19px; color: var(--workspace-muted); font-size: 12px; line-height: 1.7; }
+.indian-law-outline,
+.indian-law-full-text { border-top: 1px solid var(--workspace-border); padding-top: 10px; color: var(--workspace-ink); font-size: 13px; }
+.indian-law-outline summary,
+.indian-law-full-text summary,
+.indian-law-saved > summary { cursor: pointer; font-weight: 650; }
+.indian-law-outline ul { margin-top: 8px; }
+.indian-law-full-text pre { max-height: 55vh; overflow: auto; margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--workspace-ink); font: inherit; font-size: 12px; line-height: 1.7; }
+.indian-law-source-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 15px; border-top: 1px solid var(--workspace-border); padding-top: 11px; }
+.indian-law-source-links a { color: var(--knowledge-accent); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.indian-law-source-links small { flex-basis: 100%; color: var(--workspace-muted); font-size: 10px; line-height: 1.5; }
+.indian-law-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--workspace-muted); font-size: 12px; }
+.indian-law-progress select { min-height: 36px; border: 1px solid var(--workspace-line); border-radius: 7px; padding: 0 9px; background: var(--workspace-card); color: var(--workspace-ink); font: inherit; }
+.indian-law-saved { display: grid; gap: 10px; padding: 14px 16px; color: var(--workspace-ink); }
+.indian-law-saved .knowledge-results { margin-top: 9px; }
+.indian-law-saved-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; border-top: 1px solid var(--workspace-border); padding: 10px 0; color: var(--workspace-muted); font-size: 12px; }
+.indian-law-saved-title { justify-self: start; text-align: left; }
+
+:root[data-theme='dark'] .indian-laws-search input,
+:root[data-theme='dark'] .indian-law-progress select { border-color: #403a24; background: #171717; color: #f8fbff; }
+:root[data-theme='dark'] .indian-laws-suggestion button,
+:root[data-theme='dark'] .indian-law-saved-title,
+:root[data-theme='dark'] .indian-law-source-links a { color: #e2bd50; }
+
+@media (max-width: 620px) {
+  .indian-laws-search { grid-template-columns: minmax(0, 1fr) 82px; }
+  .indian-laws-search .compact-button { padding-inline: 10px; }
+  .indian-law-result-heading { align-items: center; }
+  .indian-law-saved-item { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .indian-law-saved-item span { grid-column: 1; }
+  .indian-law-saved-item .knowledge-remove { grid-column: 2; grid-row: 1 / span 2; }
+}
+
 :root[data-theme='dark'] .knowledge-tabs button:hover,
 :root[data-theme='dark'] .knowledge-tabs button.is-active {
   border-color: #5a4a13;
@@ -729,4 +773,127 @@
   .dictionary-admin-actions > div { flex-direction: column; }
   .dictionary-word-heading { flex-wrap: wrap; }
   .dictionary-audio-list { align-items: flex-start; flex-direction: column; }
+}
+
+.dictionary-multisource { display: grid; gap: 12px; }
+.dictionary-multisource > .dictionary-intro { margin-bottom: 0; }
+.dictionary-multisource-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 10px; }
+.dictionary-multisource-query { position: relative; min-width: 0; }
+.dictionary-multisource-query .dictionary-search { min-height: 48px; margin: 0; padding: 0 14px; border: 1px solid var(--workspace-line); border-radius: 10px; background: var(--workspace-surface, #fff); transition: border-color 160ms ease, box-shadow 160ms ease; }
+.dictionary-multisource-query .dictionary-search:focus-within { border-color: var(--knowledge-accent); box-shadow: 0 0 0 3px rgb(118 83 27 / 12%); }
+.dictionary-multisource-query .dictionary-search input { min-width: 0; min-height: 46px; color: var(--workspace-ink); font: inherit; font-size: 14px; }
+.dictionary-multisource-query .dictionary-search input::placeholder { color: var(--workspace-muted); opacity: .75; }
+.dictionary-submit-button { display: inline-flex; min-width: 106px; min-height: 48px; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border: 1px solid var(--knowledge-accent); border-radius: 10px; background: var(--knowledge-accent); color: #fff; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: background 160ms ease, box-shadow 160ms ease, transform 160ms ease; }
+.dictionary-submit-button:hover:not(:disabled) { transform: translateY(-1px); background: #5d4115; box-shadow: 0 5px 14px rgb(45 33 16 / 14%); }
+.dictionary-submit-button:focus-visible,
+.dictionary-search-translate:focus-visible { outline: 3px solid rgb(118 83 27 / 24%); outline-offset: 2px; }
+.dictionary-submit-button:disabled { cursor: wait; opacity: .65; }
+.dictionary-search-icon { display: flex; align-items: center; color: var(--workspace-muted); }
+.dictionary-clear-button { border: 0; background: transparent; color: var(--workspace-muted); cursor: pointer; font-size: 20px; line-height: 1; padding: 4px 8px; }
+.dictionary-autocomplete { position: absolute; z-index: 10; top: calc(100% + 4px); right: 0; left: 0; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-card); box-shadow: 0 8px 22px rgb(15 23 42 / 12%); }
+.dictionary-autocomplete button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; border: 0; border-radius: 5px; padding: 8px 10px; background: transparent; color: var(--workspace-ink); text-align: left; cursor: pointer; font-size: 13px; }
+.dictionary-autocomplete button:hover,
+.dictionary-autocomplete [aria-selected='true'] button { background: var(--workspace-surface); }
+.dictionary-autocomplete small { color: var(--workspace-muted); }
+.dictionary-search-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dictionary-category-filters { display: flex; flex-wrap: wrap; gap: 5px; }
+.dictionary-recent-searches button,
+.dictionary-suggested-terms button { border: 1px solid var(--workspace-border); border-radius: 999px; padding: 5px 10px; background: transparent; color: var(--workspace-muted); cursor: pointer; font-size: 12px; }
+.dictionary-recent-searches { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--workspace-muted); font-size: 11px; }
+.dictionary-recent-searches > span { margin-right: 3px; }
+.dictionary-recent-searches .dictionary-clear-history { border-color: transparent; text-decoration: underline; text-underline-offset: 2px; }
+.dictionary-search-results { display: grid; gap: 10px; min-width: 0; }
+.dictionary-search-summary { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; color: var(--workspace-ink); font-size: 13px; }
+.dictionary-search-summary span,
+.dictionary-search-muted { color: var(--workspace-muted); font-size: 11px; line-height: 1.55; }
+.dictionary-auto-category { text-transform: capitalize; }
+.dictionary-search-result { display: grid; gap: 9px; min-width: 0; border: 1px solid var(--workspace-border); border-radius: 9px; padding: 13px 15px; background: var(--workspace-card); box-shadow: 0 2px 8px rgb(15 23 42 / 4%); }
+.dictionary-search-result-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.dictionary-search-result-heading h3 { margin: 5px 0 2px; font-size: 16px; line-height: 1.35; }
+.dictionary-search-result-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; }
+.dictionary-search-result-title h3 { flex-basis: 100%; }
+.dictionary-result-category { color: var(--workspace-muted); font-size: 10px; text-transform: capitalize; }
+.dictionary-jurisdiction,
+.dictionary-jurisdiction { color: var(--workspace-muted); font-size: 10px; }
+.dictionary-search-phonetic { color: var(--workspace-muted); font-size: 12px; }
+.dictionary-pronounce-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--workspace-border); border-radius: 7px; padding: 6px 8px; background: transparent; color: var(--knowledge-accent); cursor: pointer; font-size: 11px; }
+.dictionary-search-result p { margin: 0; color: var(--workspace-ink); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.dictionary-search-label { color: var(--workspace-muted) !important; font-size: 11px !important; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.dictionary-search-section { display: grid; gap: 5px; }
+.dictionary-search-section h4,
+.dictionary-reference-section > h4,
+.dictionary-suggested-terms h4 { margin: 0; color: var(--workspace-ink); font-size: 12px; font-weight: 650; }
+.dictionary-search-meaning + .dictionary-search-meaning { margin-top: 6px; }
+.dictionary-search-part { display: inline-block; margin-bottom: 3px; color: var(--workspace-muted); font-size: 11px; font-style: italic; }
+.dictionary-search-section ol { display: grid; gap: 8px; margin: 0; padding-left: 20px; }
+.dictionary-search-section li { padding-left: 2px; color: var(--workspace-ink); font-size: 13px; }
+.dictionary-search-section blockquote { margin: 4px 0 0; border-left: 2px solid var(--workspace-border); padding: 3px 9px; color: var(--workspace-muted); font-size: 12px; }
+.dictionary-search-related-words { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 5px !important; color: var(--workspace-muted) !important; font-size: 11px !important; }
+.dictionary-search-transliteration { display: block; color: var(--workspace-muted); font-size: 12px; }
+.dictionary-search-facts { display: flex; flex-wrap: wrap; gap: 6px; }
+.dictionary-search-facts span { border: 1px solid var(--workspace-border); border-radius: 5px; padding: 4px 7px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-search-translation { border: 1px solid var(--workspace-line); border-left: 3px solid var(--knowledge-accent); border-radius: 8px; padding: 11px 13px; background: var(--workspace-surface, #fff); }
+.dictionary-search-translation h4 { margin: 0 0 4px; color: var(--workspace-ink); font-size: 12px; }
+.dictionary-search-translation p + p { margin-top: 4px; }
+.dictionary-search-translation small { display: block; margin-top: 5px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-search-translate { display: inline-flex; min-height: 36px; justify-self: start; align-items: center; gap: 8px; margin-top: 2px; padding: 0 12px; border: 1px solid var(--workspace-line); border-radius: 8px; background: var(--workspace-surface, #fff); color: var(--knowledge-accent); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease; }
+.dictionary-search-translate:hover:not(:disabled) { border-color: var(--knowledge-accent); background: rgb(118 83 27 / 7%); }
+.dictionary-search-translate:disabled { cursor: wait; opacity: .7; }
+.dictionary-search-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; border-top: 1px solid var(--workspace-border); padding-top: 7px; color: var(--workspace-muted); font-size: 10px; }
+.dictionary-search-source a { color: var(--knowledge-accent); text-decoration: underline; text-underline-offset: 2px; }
+.dictionary-search-source small { font-size: 10px; }
+.dictionary-reference-section { display: grid; gap: 7px; }
+.dictionary-reference-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.dictionary-reference-grid .dictionary-search-result { padding: 12px; }
+.dictionary-search-reference-note { color: var(--workspace-muted) !important; font-size: 12px !important; line-height: 1.6; }
+.dictionary-search-related { display: flex; flex-wrap: wrap; gap: 5px; }
+.dictionary-search-related span { border-radius: 4px; padding: 4px 7px; background: var(--workspace-surface); color: var(--workspace-muted); font-size: 11px; }
+.dictionary-suggested-terms { display: grid; gap: 6px; }
+.dictionary-suggested-terms > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.dictionary-source-status { border-top: 1px solid var(--workspace-border); padding-top: 8px; color: var(--workspace-muted); font-size: 11px; }
+.dictionary-source-status summary { cursor: pointer; }
+.dictionary-source-status ul { display: grid; gap: 5px; margin: 8px 0 0; padding: 0; list-style: none; }
+.dictionary-source-status li { display: grid; grid-template-columns: minmax(120px, auto) auto minmax(0, 1fr); align-items: baseline; gap: 7px; }
+.dictionary-source-status li > span:nth-child(2) { text-transform: capitalize; }
+.dictionary-source-status small { color: var(--workspace-muted); }
+.dictionary-source-status .is-unavailable,
+.dictionary-source-status .is-rate_limited { color: #a43d32; }
+.dictionary-source-status .is-available { color: #24824b; }
+.dictionary-search-inline-error { color: #a43d32 !important; font-size: 11px !important; }
+.dictionary-empty-hint,
+.dictionary-loading,
+.dictionary-no-result { margin: 2px 0; color: var(--workspace-muted); font-size: 13px; line-height: 1.55; }
+.dictionary-correction-note { margin: 0; color: var(--workspace-muted); font-size: 12px; }
+.dictionary-correction-note button { border: 0; padding: 0; background: transparent; color: var(--knowledge-accent); cursor: pointer; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+.dictionary-legal-attribution { margin: 0; color: var(--workspace-muted); font-size: 10px; line-height: 1.5; }
+.dictionary-legal-attribution a { color: var(--knowledge-accent); text-decoration: underline; text-underline-offset: 2px; }
+
+:root[data-theme='dark'] .dictionary-search-result-heading h3,
+:root[data-theme='dark'] .dictionary-search-section h4,
+:root[data-theme='dark'] .dictionary-reference-section > h4,
+:root[data-theme='dark'] .dictionary-suggested-terms h4,
+:root[data-theme='dark'] .dictionary-search-translation h4 { color: #f8fbff; }
+:root[data-theme='dark'] .dictionary-autocomplete { border-color: #39331d; background: #171717; }
+:root[data-theme='dark'] .dictionary-autocomplete button:hover,
+:root[data-theme='dark'] .dictionary-autocomplete [aria-selected='true'] button { background: #211b0b; }
+:root[data-theme='dark'] .dictionary-multisource-query .dictionary-search { border-color: #403a24; background: #171717; }
+:root[data-theme='dark'] .dictionary-multisource-query .dictionary-search input { color: #f8fbff; }
+:root[data-theme='dark'] .dictionary-submit-button { border-color: #d9b632; background: #d9b632; color: #171717; }
+:root[data-theme='dark'] .dictionary-submit-button:hover:not(:disabled) { background: #f3d34e; }
+:root[data-theme='dark'] .dictionary-search-translate { border-color: #5a4a13; background: #211b0b; color: #f3d34e; }
+:root[data-theme='dark'] .dictionary-search-translate:hover:not(:disabled) { background: #302608; }
+:root[data-theme='dark'] .dictionary-search-translation { border-color: #403a24; border-left-color: #d9b632; background: #171717; }
+:root[data-theme='dark'] .dictionary-search-result { background: var(--workspace-card); box-shadow: none; }
+:root[data-theme='dark'] .dictionary-correction-note button,
+:root[data-theme='dark'] .dictionary-legal-attribution a { color: #e2bd50; }
+
+@media (max-width: 620px) {
+  .dictionary-multisource-form { grid-template-columns: minmax(0, 1fr) 46px; align-items: stretch; gap: 8px; }
+  .dictionary-submit-button { width: 46px; min-width: 46px; min-height: 46px; padding: 0; }
+  .dictionary-submit-button span { display: none; }
+  .dictionary-search-result-heading { align-items: center; }
+  .dictionary-pronounce-button { flex-shrink: 0; }
+  .dictionary-reference-grid { grid-template-columns: minmax(0, 1fr); }
+  .dictionary-source-status li { grid-template-columns: minmax(0, 1fr) auto; }
+  .dictionary-source-status small { grid-column: 1 / -1; }
 }

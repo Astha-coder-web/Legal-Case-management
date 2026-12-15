@@ -145,60 +145,23 @@ LegalSmart uses Firebase Cloud Messaging (FCM) Web Push for the existing case-he
 
 ## Legal Knowledge Hub
 
-- The authenticated hub includes a source-linked English/Hindi dictionary, an Indian legislation library, and a private area for saved words and lesson progress. The legislation library reads from LegalSmart's local MongoDB collections and provides title/text search, central/state/union-territory/regulator filters, provision text, direct source links, historical-date wording queries, and published amendment history.
-- The initial law corpus uses the legislation and regulations Parquet files from the [Open India Law dataset](https://github.com/Vaquill-AI/open-india-law), under CC BY 4.0. The importer pins the published snapshot version and manifest hash, verifies per-file SHA-256 checksums (including inherited checksums), preserves source text and provenance, and excludes judgments and vector files. Attribution is shown in the hub. The dataset is independent, not a Government of India API; verify operative wording against [India Code](https://indiacode.gov.in/) or the [eGazette of India](https://egazette.gov.in/).
-- Dataset changes and official-source monitoring create review candidates only. Amendments retain their original, previous, amended, and current wording plus source-document references and nullable bill, passage, assent, enactment, Gazette, commencement, and effective dates. Verification, publication approval, scheduled/public release, and legal activation are separate administrator transitions. Publication requires a source-supported `effective_from`; Gazette publication is never substituted for an unknown commencement or effective date. Missing or ambiguous dates return the item to manual verification. Future versions do not replace current wording until their explicit effective date. A bill, assent, publication, repository removal, or dataset difference is not treated as proof that statutory wording is in force. Category labels are title-based suggestions, not an official legal taxonomy.
+- The authenticated hub includes the source-linked English/Hindi Dictionary, a real-time Indian Laws search, Live Court Boards, and private saved words and learning progress. Dictionary definitions and the existing learning data remain in MongoDB; Indian Laws does not store full article content.
+- Indian Laws searches the English Wikipedia MediaWiki API on demand. It shows encyclopedia summaries, article headings, available topics, source/revision links and an India Code search/reference when available. Wikipedia coverage can be incomplete or outdated; it is not official statutory text and is not guaranteed to include every Central or State law. Users should verify current wording and commencement with [India Code](https://indiacode.gov.in/) or the [eGazette of India](https://egazette.gov.in/).
+- Private saved-law records contain only the Wikipedia page ID, title, reference URL, saved date and reading progress. They do not duplicate article text. No law-content response is retained by LegalSmart.
 
-### Administrator amendment workflow
+### Dictionary search sources
 
-Open **Legal data review** as an administrator, check the official notification/PDF and source hash, fill each legal date only when the instrument states it, and verify the exact prior and amended wording. Select **Verify amendment**, then separately **Approve for publication**, then **Publish verified amendment** (or provide a scheduled public release time). Legal `effective_from` is independent of the public release time. Published future amendments remain in history while the current section stays unchanged until the legal effective date. `/api/admin/laws/{act_id}/amendments` lists verified pending, approved, scheduled, and published records for administrators.
+- The existing Dictionary page now supports words, multi-word phrases, Latin terms, section references, and Hindi Unicode input through the authenticated `/api/dictionary/search` route. The original single-word `/api/dictionary/english/{word}` route remains available for older clients. Search queries are rate limited; licensed/reference-safe results are cached by a SHA-256 key with TTL expiration, while Free Dictionary entries are fetched on each search and not retained in the new search cache. Browser recent-search history stays in local storage.
+- Free Dictionary is queried for single English words. Wiktionary uses its MediaWiki API to resolve canonical pages and redirects, then its structured definition endpoint. Wikipedia Action API results are ranked by title relevance and are labelled as encyclopedia summaries, not definitions or legal authority. Wikimedia text is attributed and linked under CC BY-SA.
+- Cornell Wex and India Code are reference-link integrations only. LegalSmart does not scrape Cornell Wex or copy its text; its terms describe LII-created content as copyrighted and limit use. India Code is linked as the official Indian statutory source; LegalSmart does not claim to call a public India Code API.
+- No API keys are required for public dictionary sources. Set `WIKIMEDIA_USER_AGENT` in `backend/.env` to include the real deployed site URL or a monitored email; a valid `PUBLIC_APP_URL` also supplies the contact URL. Wikimedia calls are skipped when neither is configured, rather than sending an unidentified client. Retained provider cache lifetimes can be set with `DICTIONARY_*_CACHE_TTL_SECONDS`; empty/error responses are not cached, and Free Dictionary entries are fetched on each search because they are not retained. Hindi/English machine translation uses the existing private LibreTranslate service and is optional; its translated output is clearly labelled and is not a verified legal translation. No translation request is sent until the user selects the translation action.
+- To verify the UI, open Dictionary, search a phrase such as `Habeas Corpus` or `Section 138 Negotiable Instruments Act`, choose a category and jurisdiction, and submit with Enter. Check the source links and status disclosures. Providers can return partial results during outages; Cornell Wex and India Code reference links remain available without an API call.
 
-## Legal Data Import and Monitoring
+### Indian Laws and legal-source limits
 
-Legal-data import is a separate operator action; neither `npm run dev` nor FastAPI startup downloads or overwrites statutory text. Configure `MONGODB_URI`, `MONGODB_DATABASE`, and one or more administrator accounts in `backend\.env` (`LEGAL_ADMIN_EMAILS` or `LEGAL_ADMIN_USER_IDS`). Public signup cannot grant administrator access. A trusted operator can also set `role: "admin"` directly on a MongoDB user document.
+The old Open India Law dataset importer, MongoDB legislation collections, automatic sync worker and local amendment-publication workflow have been retired. LegalSmart no longer downloads or imports a full legislation corpus. Wikipedia is queried when a user searches; article details are fetched when opened. Responses are marked `private, no-store`, and only a user's small saved reference and reading progress are persisted. The law collection backup and removal are handled separately from ordinary application startup.
 
-Install the optional Parquet dependency and run commands from the project root:
-
-```powershell
-python -m pip install -r backend\requirements-legal-data.txt
-python -m backend.legal_import --dry-run
-python -m backend.legal_import --apply
-```
-
-The first command validates the full current legislation and regulations snapshot without MongoDB writes; its report is saved under `backend\reports`. `--apply` performs an idempotent initial import. To test a small sample first, use `--file in_delhi_legislation.parquet --limit-records 200 --dry-run`; partial imports are marked partial and never become the active complete snapshot. Resume an interrupted apply run with `python -m backend.legal_import --apply --resume-run-id <run_id>`. Use `--propose-updates` after a complete baseline import; it compares a later snapshot and queues differences for review without changing statutory text. Reports and checksum-verified downloads are stored in `backend\reports` and `backend\data\open-india-law`.
-
-Plan MongoDB storage for expanded documents and indexes, not only the compressed Parquet download. The configured Atlas cluster's 512 MB quota blocked writes at 534 MB before this snapshot finished importing. Increase available database storage before resuming the saved import run; the importer is idempotent and can replay its last checkpoint.
-
-Source monitors are independent commands and can also run in a separate scheduler process:
-
-```powershell
-python -m backend.jobs.gazette_monitor
-python -m backend.jobs.indiacode_sync
-python -m backend.jobs.dataset_sync
-python -m backend.jobs.legal_data_reconciliation
-python -m backend.jobs.scheduler
-```
-
-The scheduler checks eGazette daily, India Code weekly, the dataset snapshot weekly, and reconciles counts and due approved versions monthly (Asia/Kolkata). Source status and run history are stored in `legal_source_state` and `legal_update_runs`. The official portal adapters detect layout/API failures and record them; a failed check is not a clean bill of health. Confirm adapter health against live official sources in the deployment environment before relying on monitoring coverage.
-
-The Render blueprint deploys `legalsmart-legal-data-scheduler` as a separate worker. Set its `MONGODB_URI` to the same database connection used by the API service and deploy `backend/requirements-legal-data.txt`; the worker downloads Parquet snapshots to its own temporary filesystem as needed. Weekly snapshot comparisons create administrator review candidates and never auto-publish changed statutory text. The imported Open India Law snapshot is not guaranteed complete or current; every record keeps its dataset version and source links, and the UI labels unreviewed wording as an imported snapshot.
-
-The India Code adapter is configured for the portal's DSpace OAI-PMH metadata endpoint and fetches an official linked item/PDF when available; confirm that endpoint against the live portal from the deployment region before relying on coverage. eGazette and India Code extraction identifies document text, stage clues, and section references; it does not determine legal effect or auto-write amendment wording. Scanned PDFs that produce no text require manual verification/OCR by an administrator. Repository deletions remain review candidates and are never interpreted as repeals by themselves.
-
-### Windows Task Scheduler and production worker
-
-For local Windows development, create four Task Scheduler tasks. In each task, choose **Run whether user is logged on or not**, configure the action's **Start in** directory as the LegalSmart repository root, and set **Program/script** to the Python executable for the environment where `backend\requirements-legal-data.txt` is installed (for example, `<repo>\.venv\Scripts\python.exe`). The jobs read `backend\.env` when present. Use these arguments and triggers:
-
-| Arguments | Trigger |
-| --- | --- |
-| `-m backend.jobs.gazette_monitor` | Daily at 02:15 |
-| `-m backend.jobs.indiacode_sync` | Weekly Saturday at 03:15 |
-| `-m backend.jobs.dataset_sync` | Weekly Monday at 04:15 |
-| `-m backend.jobs.legal_data_reconciliation` | Monthly on day 1 at 05:15 |
-
-Alternatively, run `python -m backend.jobs.scheduler` as a separate, continuously supervised worker. For production, deploy that worker on a host that supports persistent background processes (or configure a hosted cron service to run the four one-shot commands). Put `MONGODB_URI`, `MONGODB_DATABASE`, and any admin configuration in the platform's secret/environment manager, set the worker timezone to Asia/Kolkata, and enable restart-on-failure. The frontend and laptop do not need to stay running. India Code may restrict access by hosting region; place its monitor on an India-based worker when the source returns region-blocked errors.
-
-The dataset is a point-in-time snapshot, not a live legal database. Its publisher reports that direct publisher URLs are present on 83.3% of legislation/regulation rows; retain the supplied mirror URL and treat missing direct links as a verification gap. Laws imported from a snapshot are marked imported, not officially verified. Only approved amendments receive `last_verified_at` in LegalSmart.
+The admin **Legal data review** route now explains this source limitation instead of offering the retired publication workflow. LegalSmart does not determine whether an Act or amendment is currently in force. Follow official sources for authoritative law.
 - **Translate Legal Documents** uses LibreTranslate's file endpoint, not Google. It supports English→Hindi, Hindi→English, and automatic source detection. It keeps original and translated page text plus LibreTranslate's translated PDF in temporary process memory. Reader and download use the same result. Each job is limited to 15 MB, 150 pages, and 300,000 extracted characters. Results expire after one hour and are lost if the API process restarts; this in-memory job store requires a single API process and is not a durable queue. FastAPI does not persist uploads or translated files. It closes the multipart upload and clears its source bytes after processing. PDFs should contain searchable text; OCR can help the local reader but LibreTranslate must also be able to extract text from the uploaded PDF.
 - Uploader consent is required before the PDF is sent to the configured self-hosted LibreTranslate service. LibreTranslate stores temporary files as part of file translation; its API does not expose a delete operation, so the service's temporary-file cleanup scheduler must remain active. Keep the service private. See the official [LibreTranslate file API](https://docs.libretranslate.com/api/operations/translate_file/) and [installation options](https://docs.libretranslate.com/guides/installation/) for service configuration. The separate knowledge dictionary fallback may still use `GOOGLE_TRANSLATE_API_KEY`; that key is not required for PDF translation.
 - Machine output is unofficial and not certified or legal advice. Complex tables, columns, handwriting, and scanned images may not translate accurately. Never upload confidential, privileged, or personal case information unless you are authorized to share it with your configured translation service.

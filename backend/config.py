@@ -183,6 +183,8 @@ LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
 # Frontend / Backend URLs
 # ---------------------------------------------------------------------------
 FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+PUBLIC_APP_URL: str = os.getenv("PUBLIC_APP_URL", "")
+WIKIMEDIA_USER_AGENT: str = os.getenv("WIKIMEDIA_USER_AGENT", "")
 BACKEND_URL: str = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
 
 # ---------------------------------------------------------------------------

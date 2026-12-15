@@ -150,7 +150,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
 
   const loadWorkspace = useCallback(async () => {
     const billingUsage = await authRequest('/api/billing/usage')
-    const paymentManagementAvailable = billingUsage.admin_exempt || billingUsage.feature_access?.payment_management
     const profileData = await authRequest('/api/profiles')
     const activeProfileData = (profileData.items || []).find(
       (profile) => profile.id === profileData.active_profile_id,
@@ -160,11 +159,11 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     const [loadedCases, loadedClients, loadedPayments, loadedInvoices, loadedTransactions, loadedExpenses, providerStatus, billingHistory, accountCases, accountClients, profileOverviewData] = await Promise.all([
       fetchAllPages('/api/cases'),
       canReadActiveClients ? fetchAllPages('/api/clients') : Promise.resolve([]),
-      paymentManagementAvailable ? fetchAllPages('/api/payments') : Promise.resolve([]),
-      paymentManagementAvailable ? authRequest('/api/payments/invoices') : Promise.resolve([]),
-      paymentManagementAvailable ? authRequest('/api/payments/transactions') : Promise.resolve([]),
-      paymentManagementAvailable ? authRequest('/api/payments/expenses?include_voided=true') : Promise.resolve([]),
-      paymentManagementAvailable ? authRequest('/api/payments/provider-status') : Promise.resolve({}),
+      fetchAllPages('/api/payments'),
+      authRequest('/api/payments/invoices'),
+      authRequest('/api/payments/transactions'),
+      authRequest('/api/payments/expenses?include_voided=true'),
+      authRequest('/api/payments/provider-status'),
       authRequest('/api/billing/history'),
       fetchAllPages('/api/cases?all_profiles=true'),
       fetchAllPages('/api/clients?all_profiles=true'),
@@ -654,11 +653,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
           onSaveBookmark={saveDictionaryBookmark}
         />
       case 'knowledge':
-        return <KnowledgeHubPage
-          adminExempt={caseBillingUsage?.admin_exempt}
-          featureAccess={caseBillingUsage?.feature_access}
-          onUpgrade={(feature) => setUpgradePrompt({ feature })}
-        />
+        return <KnowledgeHubPage />
       case 'legal-review':
         return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} invoices={invoices} initialReportState={reportReturnState} onNavigate={setPage} payments={payments} profiles={profiles} region={settings?.language_preferences} />
       case 'translate-pdf':
@@ -752,9 +747,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
   }
 
   const activePage = getActivePage()
-  const canAccessFeature = (feature) => Boolean(
-    caseBillingUsage?.admin_exempt || caseBillingUsage?.feature_access?.[feature],
-  )
   const beginPlanPurchase = (plan, pendingCase = null) => setPlanPurchase({ plan, pendingCase })
 
   if (loading) {
@@ -848,7 +840,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
       <div className={workspaceLayoutClassName}>
         <Sidebar
           canCreateCase={canCreateCase}
-          featureAccess={caseBillingUsage?.feature_access}
           isAdmin={user?.is_admin}
           onNavigate={handleNavigate}
           page={activePage}
@@ -933,7 +924,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                   />
             } />
             <Route path="payments" element={
-              canAccessFeature('payment_management') ? <PaymentsPage
+              <PaymentsPage
                 busy={saving}
                 billingHistory={caseBillingHistory}
                 billingUsage={caseBillingUsage}
@@ -950,11 +941,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 onDelete={deletePayment}
                 payments={payments}
                 transactions={transactions}
-              /> : <PlanUpgradePrompt
-                feature="payment_management"
-                onClose={() => handleNavigate('overview')}
-                onSelectPlan={(plan) => beginPlanPurchase(plan)}
-                usage={caseBillingUsage}
               />
             } />
             <Route path="plans" element={<PlansPage onSelectPlan={(plan) => beginPlanPurchase(plan)} usage={caseBillingUsage} />} />
@@ -970,13 +956,7 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
                 onDelete={deleteClient}
               />
             } />
-            <Route path="knowledge" element={
-              <KnowledgeHubPage
-                adminExempt={caseBillingUsage?.admin_exempt}
-                featureAccess={caseBillingUsage?.feature_access}
-                onUpgrade={(feature) => setUpgradePrompt({ feature })}
-              />
-            } />
+            <Route path="knowledge" element={<KnowledgeHubPage />} />
             <Route path="dictionary" element={<DictionaryPage
               isAdmin={user?.is_admin}
               onSaveBookmark={saveDictionaryBookmark}

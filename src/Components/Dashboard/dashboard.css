@@ -610,7 +610,6 @@
   color: #a58050;
   font-size: 15px;
 }
-.sidebar-lock-indicator { margin-left: auto; color: var(--workspace-gold, #76531b); font-size: 12px; }
 
 .sidebar-help {
   display: flex;

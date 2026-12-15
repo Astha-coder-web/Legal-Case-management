@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
+from backend.dictionary_search import DictionaryTranslationRequest as DictionarySearchTranslationRequest
 from backend.knowledge_hub import _consume_provider_quota
 from backend.pdf_translator import _service_config as _translation_service_config
 
@@ -359,20 +360,28 @@ class _DefinitionTextParser(HTMLParser):
 
 
 def _plain_definition(value: str) -> str:
-    parser = _DefinitionTextParser()
-    parser.feed(value)
-    parser.close()
-    return re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
+    from backend.dictionary_sources.common import plain_text
+
+    return plain_text(value, max_length=5000)
 
 
-def _normalise_wiktionary_payload(payload: Any, word: str) -> dict[str, Any]:
+def _normalise_wiktionary_payload(
+    payload: Any,
+    word: str,
+    language_code: str = "en",
+) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(status_code=502, detail="Wiktionary returned an unexpected response.")
 
     meanings: list[dict[str, Any]] = []
-    english_entries = payload.get("en")
-    if isinstance(english_entries, list):
-        for meaning in english_entries:
+    language_keys = [language_code, "en", "hi"] if language_code in {"en", "hi"} else ["en"]
+    selected_language = next(
+        (key for key in language_keys if isinstance(payload.get(key), list) and payload[key]),
+        None,
+    )
+    language_entries = payload.get(selected_language, []) if selected_language else []
+    if isinstance(language_entries, list):
+        for meaning in language_entries:
             if not isinstance(meaning, dict):
                 continue
             definitions = meaning.get("definitions")
@@ -388,27 +397,37 @@ def _normalise_wiktionary_payload(payload: Any, word: str) -> dict[str, Any]:
                 text = _plain_definition(raw_text)
                 if not text:
                     continue
+                examples = definition.get("parsedExamples", definition.get("examples", []))
+                if not isinstance(examples, list):
+                    examples = []
+                example_text = ""
+                for example in examples:
+                    raw_example = example.get("example") if isinstance(example, dict) else example
+                    if isinstance(raw_example, str) and (example_text := _plain_definition(raw_example)):
+                        break
                 parsed_definitions.append({
                     "definition": text,
-                    "example": "",
-                    "synonyms": [],
-                    "antonyms": [],
+                    "example": example_text,
+                    "synonyms": _string_list(definition.get("synonyms")),
+                    "antonyms": _string_list(definition.get("antonyms")),
                 })
             if parsed_definitions:
                 part_of_speech = meaning.get("partOfSpeech")
                 meanings.append({
                     "part_of_speech": part_of_speech.strip().casefold() if isinstance(part_of_speech, str) else "",
                     "definitions": parsed_definitions,
-                    "synonyms": [],
-                    "antonyms": [],
+                    "synonyms": _string_list(meaning.get("synonyms")),
+                    "antonyms": _string_list(meaning.get("antonyms")),
                 })
 
     if not meanings:
-        raise HTTPException(status_code=404, detail="No English dictionary entry was found for that word.")
+        language_name = "Hindi" if language_code == "hi" else "English"
+        raise HTTPException(status_code=404, detail=f"No {language_name} Wiktionary entry was found for that query.")
 
     encoded_word = quote(word, safe="-")
     return {
         "word": word,
+        "language": selected_language or language_code,
         "phonetic": "",
         "phonetics": [],
         "origin": "",
@@ -453,6 +472,12 @@ async def ensure_dictionary_indexes(database: Any) -> None:
     await database.dictionary_cache.create_index(
         [("expires_at", ASCENDING)], expireAfterSeconds=0, name="expire_dictionary_cache"
     )
+    await database.dictionary_search_cache.create_index(
+        [("cache_key", ASCENDING)], unique=True, name="unique_dictionary_search_cache_key"
+    )
+    await database.dictionary_search_cache.create_index(
+        [("expires_at", ASCENDING)], expireAfterSeconds=0, name="expire_dictionary_search_cache"
+    )
 
 
 def create_dictionary_router(
@@ -466,6 +491,43 @@ def create_dictionary_router(
     database_dependency = Depends(get_database)
     user_dependency = Depends(current_user)
     admin_dependency = Depends(require_admin)
+
+    # Add the phrase-capable search alongside the legacy word endpoint. The legacy
+    # route remains available to existing clients and keeps its current response shape.
+    from backend import dictionary_search
+
+    @router.get("/api/dictionary/search")
+    async def search_dictionary(
+        q: str = Query(min_length=1, max_length=dictionary_search.MAX_QUERY_LENGTH),
+        category: Literal["all", "general", "legal", "scientific", "technical"] = "all",
+        jurisdiction: Literal["all", "india", "us", "general"] = "all",
+        language: Literal["auto", "en", "hi"] = "auto",
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        return await dictionary_search._run_search(database, user, q, category, jurisdiction, language)
+
+    @router.get("/api/dictionary/suggestions")
+    async def dictionary_suggestions(
+        q: str = Query(min_length=2, max_length=dictionary_search.MAX_QUERY_LENGTH),
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        query = dictionary_search._validate_query(q)
+        await _consume_provider_quota(
+            database, user, "dictionary-suggestions", limit=60, global_limit=600,
+            limit_message="Dictionary suggestions are temporarily rate limited.",
+        )
+        return {"items": await dictionary_search._local_suggestions(database, query)}
+
+    @router.post("/api/dictionary/search/{cache_key}/translation")
+    async def translate_search_result(
+        cache_key: str,
+        body: DictionarySearchTranslationRequest,
+        user: dict[str, Any] = user_dependency,
+        database: Any = database_dependency,
+    ) -> dict[str, Any]:
+        return await dictionary_search._translate_cached_result(database, user, cache_key, body)
 
     @router.get("/api/dictionary/english/{word}")
     async def english_lookup(

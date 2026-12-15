@@ -27,7 +27,7 @@ export function normalizeEnglishEntry(response, searchedWord) {
   })
 
   if (!meanings.length) {
-    throw new Error(`No definition was returned for “${searchedWord}”. Try another spelling or use the Indian Legal tab.`)
+    throw new Error(`No definition was returned for “${searchedWord}”. Try another spelling or phrase.`)
   }
 
   const phonetics = Array.isArray(response?.phonetics) ? response.phonetics : []

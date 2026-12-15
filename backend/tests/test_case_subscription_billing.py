@@ -181,10 +181,11 @@ def test_dictionary_is_available_without_paid_quota():
     go = {"plan": "go", "paid_features_active": True}
     exhausted_go = {"plan": "go", "paid_features_active": False}
 
-    assert case_billing.feature_is_available("payment_management", free) is False
+    assert case_billing.feature_is_available("payment_management", free) is True
     assert case_billing.feature_is_available("legal_dictionary", free) is True
     assert case_billing.feature_is_available("legal_dictionary", go) is True
-    assert case_billing.feature_is_available("legal_knowledge_hub", go) is False
+    assert case_billing.feature_is_available("legal_knowledge_hub", free) is True
+    assert case_billing.feature_is_available("legal_knowledge_hub", go) is True
     assert case_billing.feature_is_available("legal_dictionary", exhausted_go) is True
 
 

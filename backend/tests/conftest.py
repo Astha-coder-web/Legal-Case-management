@@ -411,16 +411,15 @@ class FakeDatabase:
         for name in (
             "auth_login_limits", "case_creation_usage", "case_payment_orders",
             "case_payment_webhook_events", "case_platform_payments", "case_subscription_plans",
-            "case_subscriptions", "case_usage", "dictionary_cache", "expenses",
+            "case_subscriptions", "case_usage", "dictionary_cache", "dictionary_search_cache", "expenses",
             "invoice_counters", "invoices", "knowledge_bookmarks", "knowledge_lessons",
-            "knowledge_progress", "knowledge_terms", "knowledge_usage", "law_sections",
-            "law_versions", "laws", "legal_data_meta", "legal_import_runs",
-            "legal_source_state", "legal_update_candidates", "legal_update_runs",
+            "knowledge_progress", "knowledge_terms", "knowledge_usage",
             "payment_audit", "payment_orders", "payment_refunds", "payment_webhook_events",
             "pending_case_requests", "plan_purchase_orders", "razorpayx_accounts",
             "razorpayx_payouts", "razorpayx_webhook_events",
         ):
             setattr(self, name, FakeCollection())
+        self.saved_laws = FakeCollection(unique_field="save_key")
         # Alias used by legacy test_auth.py which references db.reminders_database
         self.reminders_database = None  # set by fixture after rdb is created
 
@@ -444,8 +443,10 @@ def api():
         application.state.reminders_database = rdb
         application.state.attachments_bucket = bucket
         from backend.knowledge_hub import ensure_knowledge_indexes, seed_knowledge_content
+        from backend.indian_laws import ensure_indian_law_indexes
 
         await ensure_knowledge_indexes(db)
+        await ensure_indian_law_indexes(db)
         await seed_knowledge_content(db)
         yield
 

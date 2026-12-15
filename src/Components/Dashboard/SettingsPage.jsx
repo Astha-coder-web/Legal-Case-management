@@ -290,7 +290,7 @@ export default function SettingsPage({
                 <div><span>Started</span><strong>{dateLabel(billingUsage?.plan_started_at)}</strong></div>
                 <div><span>Expires</span><strong>{dateLabel(billingUsage?.legacy_subscription?.current_period_end)}</strong></div>
               </div>
-              {billingUsage?.plan_status === 'exhausted' && <p className="plan-exhausted-message" role="status">Your paid features and case creation are paused until you renew or upgrade. Saved cases, clients, and payment records are preserved.</p>}
+              {billingUsage?.plan_status === 'exhausted' && <p className="plan-exhausted-message" role="status">Case creation is paused until you renew or upgrade your case quota. Payment management and the Legal Knowledge Hub remain free. Saved cases, clients, and payment records are preserved.</p>}
               <div className="settings-card plan-settings-features">
                 <div><span className="eyebrow">FEATURES INCLUDED</span><strong>{billingUsage?.plan_name || 'Free'}</strong></div>
                 <ul>{(billingUsage?.plan === 'legacy_unlimited'

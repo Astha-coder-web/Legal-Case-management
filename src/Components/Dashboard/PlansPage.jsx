@@ -30,7 +30,7 @@ export default function PlansPage({ usage, onSelectPlan }) {
         <div><span>Expiry</span><strong>{dateLabel(legacyEnd)}</strong></div>
       </section>
 
-      {usage?.plan_status === 'exhausted' && <p className="plan-exhausted-message" role="status">You have used all cases in this plan. Renew Go or Pro to create cases and unlock paid features again. Your saved records are unchanged.</p>}
+      {usage?.plan_status === 'exhausted' && <p className="plan-exhausted-message" role="status">You have used all cases in this plan. Renew Go or Pro to create cases with another quota. Payment management and the Legal Knowledge Hub remain free. Your saved records are unchanged.</p>}
       {!usage?.plan_purchase_payment_configured && usage?.plan_purchase_configuration_message && (
         <p className="plan-configuration-message" role="status">{usage.plan_purchase_configuration_message}</p>
       )}

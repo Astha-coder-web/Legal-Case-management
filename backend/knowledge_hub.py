@@ -244,7 +244,7 @@ def create_knowledge_router(
     ) -> dict[str, Any]:
         return {
             "translation_service_available": bool(os.getenv("GOOGLE_TRANSLATE_API_KEY", "").strip()),
-            "law_library": "IndiaCode",
+            "law_library": "Wikipedia",
             "case_search": "IndiaCode judgments by Act and provision",
         }
 
@@ -368,116 +368,6 @@ def create_knowledge_router(
             "note": "Machine translation is approximate and is not a certified legal translation.",
             "sources": [],
         }
-
-    @pro_router.get("/laws/subjects")
-    async def list_law_subjects(
-        user: dict[str, Any] = user_dependency,
-        database: Any = database_dependency,
-    ) -> dict[str, Any]:
-        await _consume_provider_quota(database, user, "indiacode-general", 60)
-        return await _provider_json(
-            f"{INDIACODE_API}/subjects",
-            provider_name="IndiaCode",
-            expected_list_field="results",
-        )
-
-    @pro_router.get("/laws/search")
-    async def search_laws(
-        q: str = Query(min_length=2, max_length=160),
-        kind: Literal["act", "section", "rule", "listed"] | None = None,
-        limit: int = Query(default=10, ge=1, le=50),
-        offset: int = Query(default=0, ge=0, le=10000),
-        user: dict[str, Any] = user_dependency,
-        database: Any = database_dependency,
-    ) -> dict[str, Any]:
-        await _consume_provider_quota(database, user, "indiacode-search", 25)
-        params: dict[str, Any] = {"q": q.strip(), "limit": limit, "offset": offset}
-        if kind:
-            params["kind"] = kind
-        return await _provider_json(
-            f"{INDIACODE_API}/search",
-            params=params,
-            provider_name="IndiaCode",
-            expected_list_field="results",
-        )
-
-    @pro_router.get("/laws/acts")
-    async def list_acts(
-        q: str = Query(default="", max_length=120),
-        ministry: str | None = Query(default=None, max_length=120),
-        year: int | None = Query(default=None, ge=1700, le=2200),
-        jurisdiction: Literal["central", "state"] | None = None,
-        subject: str | None = Query(default=None, max_length=50, pattern=r"^[a-z0-9-]+$"),
-        in_force: bool | None = None,
-        limit: int = Query(default=20, ge=1, le=100),
-        offset: int = Query(default=0, ge=0, le=10000),
-        user: dict[str, Any] = user_dependency,
-        database: Any = database_dependency,
-    ) -> dict[str, Any]:
-        await _consume_provider_quota(database, user, "indiacode-general", 60)
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
-        if q.strip():
-            params["q"] = q.strip()
-        if ministry and ministry.strip():
-            params["ministry"] = ministry.strip()
-        if year is not None:
-            params["year"] = year
-        if jurisdiction:
-            params["jurisdiction"] = jurisdiction
-        if subject:
-            params["subject"] = subject
-        if in_force is not None:
-            params["in_force"] = "1" if in_force else "0"
-        return await _provider_json(
-            f"{INDIACODE_API}/acts",
-            params=params,
-            provider_name="IndiaCode",
-            expected_list_field="acts",
-        )
-
-    @pro_router.get("/laws/acts/{act_id}")
-    async def get_act(
-        act_id: str,
-        user: dict[str, Any] = user_dependency,
-        database: Any = database_dependency,
-    ) -> dict[str, Any]:
-        if not re.fullmatch(r"[a-z0-9-]{1,100}", act_id):
-            raise HTTPException(status_code=422, detail="Invalid Act identifier")
-        await _consume_provider_quota(database, user, "indiacode-general", 60)
-        return await _provider_json(
-            f"{INDIACODE_API}/acts/{act_id}",
-            provider_name="IndiaCode",
-            expected_fields=("act",),
-        )
-
-    @pro_router.get("/laws/acts/{act_id}/provisions/{unit}/{number}")
-    async def get_provision(
-        act_id: str,
-        unit: Literal["section", "article", "rule"],
-        number: str,
-        user: dict[str, Any] = user_dependency,
-        database: Any = database_dependency,
-    ) -> dict[str, Any]:
-        if not re.fullmatch(r"[a-z0-9-]{1,100}", act_id):
-            raise HTTPException(status_code=422, detail="Invalid Act or provision identifier")
-        if unit == "rule" and act_id == "cpc":
-            if not re.fullmatch(r"[A-Za-z0-9-]{1,20}:[A-Za-z0-9-]{1,20}", number):
-                raise HTTPException(
-                    status_code=422,
-                    detail="For CPC rules, enter the Order and Rule as order:rule (for example 7:11).",
-                )
-            order, rule = number.split(":", maxsplit=1)
-            url = f"{INDIACODE_API}/cpc/order/{order}/rule/{rule}"
-        else:
-            if not re.fullmatch(r"[A-Za-z0-9-]{1,40}", number):
-                raise HTTPException(status_code=422, detail="Invalid Act or provision identifier")
-            url = f"{INDIACODE_API}/{act_id}/{unit}/{number}"
-        await _consume_provider_quota(database, user, "indiacode-general", 60)
-        return await _provider_json(
-            url,
-            provider_name="IndiaCode",
-            expected_fields=(unit, "section") if unit == "article" else (unit,),
-        )
 
     @pro_router.get("/case-law/search")
     async def search_case_law(

@@ -1,12 +1,6 @@
 import { useEffect, useState } from 'react'
 import { authRequest } from '../../Auth/authApi.js'
-import DictionaryEnglishEntry from './DictionaryEnglishEntry.jsx'
-import { normalizeEnglishEntry } from './dictionaryUtils.js'
-
-const dictionaryTabs = [
-  ['english', 'General English'],
-  ['legal', 'Indian Legal'],
-]
+import DictionarySearchPanel from './DictionarySearchPanel.jsx'
 
 const emptyForm = {
   term: '',
@@ -130,14 +124,6 @@ function LegalTermEditor({ entry, onCancel, onSaved }) {
 }
 
 export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
-  const [tab, setTab] = useState('english')
-  const [word, setWord] = useState('')
-  const [englishEntry, setEnglishEntry] = useState(null)
-  const [englishLoading, setEnglishLoading] = useState(false)
-  const [englishError, setEnglishError] = useState('')
-  const [legalQuery, setLegalQuery] = useState('')
-  const [category, setCategory] = useState('')
-  const [categories, setCategories] = useState([])
   const [terms, setTerms] = useState([])
   const [uncitedTerms, setUncitedTerms] = useState([])
   const [legalLoading, setLegalLoading] = useState(false)
@@ -146,53 +132,17 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
   const [relatedTerms, setRelatedTerms] = useState([])
   const [editor, setEditor] = useState(null)
   const [notice, setNotice] = useState('')
-  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
+    if (!isAdmin) return undefined
     let active = true
-    authRequest('/api/dictionary/legal/categories')
-      .then((response) => { if (active) setCategories(response.items || []) })
-      .catch(() => {})
+    setLegalLoading(true)
+    authRequest('/api/dictionary/legal/search?limit=100')
+      .then((response) => { if (active) setTerms(response.items || []) })
+      .catch((requestError) => { if (active) setLegalError(requestError.message) })
+      .finally(() => { if (active) setLegalLoading(false) })
     return () => { active = false }
-  }, [])
-
-  useEffect(() => {
-    if (tab !== 'legal') return undefined
-    let active = true
-    const timer = window.setTimeout(async () => {
-      setLegalLoading(true)
-      setLegalError('')
-      try {
-        const params = new URLSearchParams({ q: legalQuery, limit: '100' })
-        if (category) params.set('category', category)
-        const response = await authRequest(`/api/dictionary/legal/search?${params}`)
-        if (active) setTerms(response.items || [])
-      } catch (requestError) {
-        if (active) setLegalError(requestError.message)
-      } finally {
-        if (active) setLegalLoading(false)
-      }
-    }, 180)
-    return () => { active = false; window.clearTimeout(timer) }
-  }, [category, legalQuery, tab])
-
-  async function searchEnglish(event) {
-    event.preventDefault()
-    const searchWord = word.trim()
-    if (!searchWord) return
-    setEnglishLoading(true)
-    setEnglishError('')
-    setEnglishEntry(null)
-    setCopied(false)
-    try {
-      const response = await authRequest(`/api/dictionary/english/${encodeURIComponent(searchWord)}`)
-      setEnglishEntry(normalizeEnglishEntry(response, searchWord))
-    } catch (requestError) {
-      setEnglishError(requestError.message)
-    } finally {
-      setEnglishLoading(false)
-    }
-  }
+  }, [isAdmin])
 
   async function openLegalTerm(term) {
     setLegalError('')
@@ -206,16 +156,6 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
         .catch(() => {})
     } catch (requestError) {
       setLegalError(requestError.message)
-    }
-  }
-
-  async function copyDefinition(text) {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    } catch {
-      setEnglishError('Copy is not available in this browser context.')
     }
   }
 
@@ -241,48 +181,25 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
     setEditor(null)
     setSelectedTerm(null)
     setNotice('Dictionary entry saved.')
-    const params = new URLSearchParams({ q: legalQuery, limit: '100' })
-    if (category) params.set('category', category)
     try {
-      const response = await authRequest(`/api/dictionary/legal/search?${params}`)
+      const response = await authRequest('/api/dictionary/legal/search?limit=100')
       setTerms(response.items || [])
-      const categoryResponse = await authRequest('/api/dictionary/legal/categories')
-      setCategories(categoryResponse.items || [])
       setUncitedTerms([])
     } catch (requestError) { setLegalError(requestError.message) }
   }
 
   return (
     <section aria-label="Dictionary">
-      <div className="dictionary-inner-tabs" role="tablist" aria-label="Dictionary type">
-        {dictionaryTabs.map(([id, label]) => <button aria-selected={tab === id} className={tab === id ? 'is-active' : ''} key={id} onClick={() => { setTab(id); setNotice('') }} role="tab" type="button">{label}</button>)}
-      </div>
-
-      {tab === 'english' && <div className="dictionary-workspace">
-        <div className="content-card dictionary-intro"><span className="eyebrow">GENERAL ENGLISH</span><h3>Find a word and its meaning</h3><p>Definitions, pronunciation, usage examples, and related words from the Free Dictionary API.</p></div>
-        <form className="dictionary-lookup-form" onSubmit={searchEnglish}>
-          <label className="dictionary-search"><span aria-hidden="true">⌕</span><input aria-label="Search an English word" autoComplete="off" maxLength={80} onChange={(event) => setWord(event.target.value)} placeholder="Enter an English word…" value={word} /></label>
-          <button className="compact-button" disabled={englishLoading || !word.trim()} type="submit">{englishLoading ? 'Searching…' : 'Search'}</button>
-        </form>
-        {englishError && <p className="workspace-alert workspace-error" role="alert">{englishError}</p>}
-        {englishLoading && <div className="content-card knowledge-state" role="status">Looking up “{word.trim()}”…</div>}
-        {!englishEntry && !englishLoading && !englishError && <div className="content-card dictionary-empty-hint"><strong>Search one word to begin.</strong><span>Try a word such as “appeal” or “justice”.</span></div>}
-        {englishEntry && <DictionaryEnglishEntry copied={copied} entry={englishEntry} onCopy={copyDefinition} />}
-      </div>}
-
-      {tab === 'legal' && <div className="dictionary-workspace">
-        <div className="content-card dictionary-intro"><span className="eyebrow">INDIAN LEGAL TERMS</span><h3>Understand legal language in context</h3><p>Definitions include their source citations and review status. Check the linked law for the operative meaning.</p><div className="dictionary-reference-links"><a href="https://www.legislative.gov.in/legal-glossary" rel="noreferrer" target="_blank">Legislative Department Legal Glossary ↗</a><a href="https://judicialdatacollaborative.in/legal-definitions-wiki/" rel="noreferrer" target="_blank">Justice Definitions Project ↗</a></div><small>External references are linked for research; their definitions are not copied into this dictionary. Draft entries require legal administrator review.</small></div>
+      <DictionarySearchPanel onSaveBookmark={onSaveBookmark} />
+      {isAdmin && <div className="dictionary-workspace dictionary-admin-workspace">
         {notice && <p className="workspace-alert workspace-success" role="status">{notice}</p>}
         {legalError && <p className="workspace-alert workspace-error" role="alert">{legalError}</p>}
-        {isAdmin && <div className="dictionary-admin-actions"><span className="knowledge-badge">Administrator curation</span><div><button className="secondary-button" onClick={loadUncitedTerms} type="button">Review source gaps</button> <button className="compact-button" onClick={() => setEditor({ mode: 'new' })} type="button">Add legal term</button></div></div>}
+        <details className="content-card dictionary-admin-manager">
+          <summary><span className="knowledge-badge">Administrator curation</span><span>Manage glossary entries</span></summary>
+          <div className="dictionary-admin-actions"><div><button className="secondary-button" onClick={loadUncitedTerms} type="button">Review source gaps</button> <button className="compact-button" onClick={() => setEditor({ mode: 'new' })} type="button">Add legal term</button></div></div>
         {uncitedTerms.length > 0 && <div className="content-card dictionary-source-gaps"><strong>Draft entries without source citations</strong>{uncitedTerms.map((term) => <button key={term.slug} onClick={() => setEditor(term)} type="button">Add a source for {term.term}</button>)}</div>}
         {editor && <LegalTermEditor entry={editor.mode === 'new' ? null : editor} onCancel={() => setEditor(null)} onSaved={reloadLegal} />}
-        {!editor && <>
-          <div className="knowledge-filters dictionary-filters">
-            <label className="dictionary-search"><span aria-hidden="true">⌕</span><input aria-label="Search legal terms" onChange={(event) => setLegalQuery(event.target.value)} placeholder="Search term, definition, or Hindi…" value={legalQuery} /></label>
-            <label className="knowledge-select">Category<select onChange={(event) => setCategory(event.target.value)} value={category}><option value="">All categories</option>{categories.map((item) => <option key={item} value={item}>{item.replaceAll('-', ' ')}</option>)}</select></label>
-          </div>
-          {legalLoading ? <div className="content-card knowledge-state" role="status">Searching legal terms…</div> : terms.length ? <div className="knowledge-term-grid dictionary-term-grid">{terms.map((term) => <article className="content-card knowledge-term dictionary-legal-card" key={term.slug}>
+        {!editor && (legalLoading ? <div className="knowledge-state" role="status">Loading glossary entries…</div> : terms.length ? <div className="knowledge-term-grid dictionary-term-grid">{terms.map((term) => <article className="content-card knowledge-term dictionary-legal-card" key={term.slug}>
             <div className="knowledge-term-title"><div><span className="knowledge-badge">{term.legal_category}</span><h3>{term.term}</h3></div><div className="dictionary-card-tools">{isAdmin && <><button aria-label={`Edit ${term.term}`} className="text-button" onClick={() => setEditor(term)} type="button">Edit</button><button aria-label={`Archive ${term.term}`} className="text-button" onClick={() => archiveTerm(term)} type="button">Archive</button></>}</div></div>
             <p className="dictionary-status"><span className={`dictionary-status-dot is-${term.verification_status || 'draft'}`} />{(term.verification_status || 'draft').replaceAll('_', ' ')}</p>
             {term.last_verified_at && <small className="knowledge-verified">Verified {String(term.last_verified_at).slice(0, 10)}</small>}
@@ -290,8 +207,7 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
             {term.hindi_equivalent && <p className="knowledge-hindi" lang="hi">{term.hindi_equivalent}{term.hindi_romanized && <span>{term.hindi_romanized}</span>}<small>{term.hindi_verification_status === 'verified' ? 'Hindi reviewed' : 'Hindi needs review'}</small></p>}
             <button className="dictionary-read-link" onClick={() => openLegalTerm(term)} type="button">Open full entry ↗</button>
             {onSaveBookmark && <button className="secondary-button" onClick={() => onSaveBookmark('term', term.slug)} type="button">Save</button>}
-          </article>)}</div> : <div className="content-card knowledge-state">No matching legal terms. Try a broader search or another category.</div>}
-        </>}
+          </article>)}</div> : <div className="knowledge-state">No curated entries are available to manage.</div>)}
         {selectedTerm && <article className="content-card dictionary-detail"><div className="dictionary-word-heading"><div><span className="knowledge-badge">{selectedTerm.legal_category}</span><h3>{selectedTerm.term}</h3><p className="dictionary-status"><span className={`dictionary-status-dot is-${selectedTerm.verification_status || 'draft'}`} />{(selectedTerm.verification_status || 'draft').replaceAll('_', ' ')}</p></div><button className="secondary-button" onClick={() => setSelectedTerm(null)} type="button">Close</button></div>
           {selectedTerm.alternative_terms?.length > 0 && <p><strong>Also known as:</strong> {selectedTerm.alternative_terms.join(', ')}</p>}
           <p className="dictionary-detail-definition">{selectedTerm.english_definition}</p><p>{selectedTerm.simple_explanation}</p>
@@ -306,7 +222,7 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
           {(selectedTerm.official_source_url || selectedTerm.sources?.length > 0) && <div className="knowledge-sources"><strong>Sources</strong>{selectedTerm.official_source_url && <a href={selectedTerm.official_source_url} rel="noreferrer" target="_blank">Official source ↗</a>}{selectedTerm.sources?.map((source) => <a href={source.url} key={`${source.label}-${source.url}`} rel="noreferrer" target="_blank">{source.label} ↗</a>)}</div>}
           {relatedTerms.length > 0 && <div className="dictionary-related"><strong>Related entries</strong>{relatedTerms.map((term) => <button key={term.slug} onClick={() => openLegalTerm(term)} type="button">{term.term}</button>)}</div>}
         </article>}
-        <p className="privacy-note">For general information only. Definitions do not replace the applicable Act, rules, court order, or advice from a qualified legal professional.</p>
+        </details>
       </div>}
     </section>
   )

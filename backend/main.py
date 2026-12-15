@@ -51,7 +51,7 @@ from gridfs import AsyncGridFSBucket
 from gridfs.errors import GridFSError
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, ValidationError, field_validator
 from pymongo import ASCENDING, DESCENDING, AsyncMongoClient
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 from pwdlib import PasswordHash
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -61,7 +61,7 @@ from backend.case_reports import create_case_reports_router
 from backend.dictionary import create_dictionary_router, ensure_dictionary_indexes
 from backend.indexes import ensure_user_payment_index
 from backend.knowledge_hub import create_knowledge_router, ensure_knowledge_indexes
-from backend.legal_data import create_legal_data_router, ensure_legal_data_indexes
+from backend.indian_laws import create_indian_laws_router, ensure_indian_law_indexes
 from backend.mongodb_errors import handle_mongodb_error, redact_mongo_error_message
 from backend.pdf_translator import create_pdf_translator_router
 from backend.payments import create_payments_router
@@ -864,7 +864,7 @@ async def lifespan(app: FastAPI):
         await ensure_case_billing_indexes(database)
         await ensure_dictionary_indexes(database)
         await ensure_knowledge_indexes(database)
-        await ensure_legal_data_indexes(database)
+        await ensure_indian_law_indexes(database)
         await database.users.create_index(
             [("email", ASCENDING)],
             unique=True,
@@ -966,8 +966,26 @@ async def lifespan(app: FastAPI):
         app.state.push_service = push_service
         app.state.scheduler = scheduler
         yield
+    except OperationFailure as error:
+        if error.code != 8000 or "space quota" not in str(error).casefold():
+            raise
+        database = client[MONGODB_DATABASE]
+        reminders_database = client[MONGODB_REMINDERS_DATABASE]
+        logger.error(
+            "MongoDB is reachable, but its storage quota blocks startup indexes. "
+            "Starting FastAPI in read-only degraded mode; increase Atlas storage "
+            "to restore database writes."
+        )
+        app.state.mongo_client = client
+        app.state.database = database
+        app.state.reminders_database = reminders_database
+        app.state.attachments_bucket = AsyncGridFSBucket(database, bucket_name="case_attachments")
+        app.state.profile_photos_bucket = AsyncGridFSBucket(database, bucket_name="profile_photos")
+        app.state.push_service = None
+        app.state.scheduler = None
+        yield
     finally:
-        if "scheduler" in locals() and scheduler.running:
+        if "scheduler" in locals() and scheduler is not None and scheduler.running:
             scheduler.shutdown(wait=False)
         await client.close()
 
@@ -1038,9 +1056,9 @@ app.include_router(
 app.include_router(create_pdf_translator_router(get_database, current_user))
 app.include_router(create_case_reports_router(get_database, current_user))
 app.include_router(
-    create_legal_data_router(
+    create_indian_laws_router(
         get_database,
-        require_admin,
+        current_user,
         require_plan_feature,
     )
 )

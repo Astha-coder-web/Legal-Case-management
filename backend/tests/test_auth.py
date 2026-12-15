@@ -1093,9 +1093,9 @@ def test_clients_and_payment_ledger_are_saved_per_user(api):
         },
     )
     assert client.get("/api/clients").json()["items"] == []
-    locked_features = client.get("/api/payments")
-    assert locked_features.status_code == 402
-    assert locked_features.json()["detail"]["code"] == "PLAN_FEATURE_REQUIRED"
+    payment_management = client.get("/api/payments")
+    assert payment_management.status_code == 200
+    assert payment_management.json()["items"] == []
 
 
 def test_mongodb_errors_return_a_safe_service_error(api):
@@ -1475,53 +1475,7 @@ def test_knowledge_lesson_quiz_and_bookmarks_are_user_scoped(api):
     assert client.get("/api/knowledge/progress").json()["items"][0]["score"] == 1
 
 
-def test_india_code_provider_errors_are_returned_safely(api, monkeypatch):
-    from fastapi import HTTPException
-    import backend.knowledge_hub as knowledge_hub
-
-    client, _database, *_ = api
-    _create_knowledge_user(client)
-
-    async def unavailable(*_args, **_kwargs):
-        raise HTTPException(status_code=504, detail="IndiaCode took too long to respond. Try again.")
-
-    monkeypatch.setattr(knowledge_hub, "_provider_json", unavailable)
-    response = client.get("/api/knowledge/laws/search", params={"q": "Evidence Act"})
-    assert response.status_code == 504
-    assert "IndiaCode" in response.json()["detail"]
-
-
-def test_india_code_connection_failure_explains_server_network_access(api, monkeypatch):
-    import httpx
-    import backend.knowledge_hub as knowledge_hub
-
-    client, _database, *_ = api
-    _create_knowledge_user(client)
-
-    class ConnectionFailureClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        async def get(self, url, **kwargs):
-            request = httpx.Request("GET", url)
-            raise httpx.ConnectError("all connection attempts failed", request=request)
-
-    monkeypatch.setattr(knowledge_hub.httpx, "AsyncClient", ConnectionFailureClient)
-    response = client.get("/api/knowledge/laws/subjects")
-
-    assert response.status_code == 502
-    assert response.json()["detail"] == (
-        "IndiaCode could not be reached from this server. Check server network access and retry."
-    )
-
-
-def test_translation_and_india_code_timeouts_are_safe(api, monkeypatch):
+def test_translation_timeout_is_safe(api, monkeypatch):
     import httpx
     import backend.knowledge_hub as knowledge_hub
 
@@ -1554,36 +1508,6 @@ def test_translation_and_india_code_timeouts_are_safe(api, monkeypatch):
     })
     assert translated.status_code == 504
     assert "Translation took too long" in translated.json()["detail"]
-
-    legal_search = client.get("/api/knowledge/laws/search", params={"q": "contract law"})
-    assert legal_search.status_code == 504
-    assert "IndiaCode took too long" in legal_search.json()["detail"]
-
-
-def test_india_code_cpc_rule_uses_documented_order_rule_path(api, monkeypatch):
-    import backend.knowledge_hub as knowledge_hub
-
-    client, _database, *_ = api
-    _create_knowledge_user(client)
-    calls = []
-
-    async def capture_request(url, **kwargs):
-        calls.append((url, kwargs))
-        return {"act": "cpc", "order": "VII", "rule": "11"}
-
-    monkeypatch.setattr(knowledge_hub, "_provider_json", capture_request)
-
-    response = client.get("/api/knowledge/laws/acts/cpc/provisions/rule/7%3A11")
-
-    assert response.status_code == 200
-    assert calls == [(
-        "https://indiacode.ecourtsindia.com/api/v1/cpc/order/7/rule/11",
-        {"provider_name": "IndiaCode", "expected_fields": ("rule",)},
-    )]
-    invalid = client.get("/api/knowledge/laws/acts/cpc/provisions/rule/11")
-    assert invalid.status_code == 422
-    assert "order:rule" in invalid.json()["detail"]
-
 
 def _login_payment_test_user(client, name="Avery Patel", email="avery@example.com"):
     client.post("/api/auth/signup", json={

@@ -10,6 +10,11 @@ from pymongo.errors import PyMongoError
 
 logger = logging.getLogger("backend.main")
 
+_STORAGE_QUOTA_MESSAGE = (
+    "MongoDB storage is over its limit. Sign-in and database changes are "
+    "temporarily unavailable until the storage quota is increased."
+)
+
 _DUPLICATE_KEY_RE = re.compile(r"(?i)(dup key:\s*)(?:\{[^}]*\}|[^\r\n]+)")
 _SENSITIVE_VALUE_RE = re.compile(
     r"(?i)\b(email|session(?:_id|_token)?|password|token)\s*[:=]\s*"
@@ -42,7 +47,12 @@ async def handle_mongodb_error(request: Request, error: PyMongoError) -> JSONRes
         error_code if error_code is not None else "unknown",
         type(error).__name__,
     )
+    detail = "A database operation failed. Refresh the record list before retrying."
+    error_message = str(error).casefold()
+    if error_code == 8000 and ("space quota" in error_message or "writes are blocked" in error_message):
+        detail = _STORAGE_QUOTA_MESSAGE
+
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={"detail": "A database operation failed. Refresh the record list before retrying."},
+        content={"detail": detail},
     )

@@ -8,7 +8,7 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
         "name": "Free",
         "price_paise": 0,
         "case_limit": 5,
-        "description": "Essential tools to manage your practice.",
+        "description": "Essential tools to manage your practice, with free billing and legal research.",
         "features": [
             "5 case creations",
             "Document translation",
@@ -17,40 +17,37 @@ PLAN_CATALOG: dict[str, dict[str, Any]] = {
             "Multiple client management",
             "Multiple profile management",
             "Legal Dictionary",
+            "Payment management",
+            "Legal Knowledge Hub",
+            "Live Court Board Display",
+            "All Laws section",
         ],
     },
     "go": {
         "name": "Go",
         "price_paise": 37_500,
         "case_limit": 25,
-        "description": "More room for your practice, plus payment tools.",
+        "description": "A larger case quota for your practice.",
         "features": [
             "Everything in Free",
             "25 case creations per purchase",
-            "Payment management",
         ],
     },
     "pro": {
         "name": "Pro",
         "price_paise": 70_000,
         "case_limit": 50,
-        "description": "The complete LegalSmart research and practice workspace.",
+        "description": "The largest case quota for your practice.",
         "features": [
-            "Everything in Go",
+            "Everything in Free",
             "50 case creations per purchase",
-            "Legal Knowledge Hub",
-            "Live Court Board Display",
-            "All Laws section",
         ],
     },
 }
 
-FEATURE_MINIMUM_PLAN = {
-    "payment_management": "go",
-    "legal_knowledge_hub": "pro",
-    "live_court_board": "pro",
-    "all_laws": "pro",
-}
+# Practice billing and legal research are available on every plan. Go and Pro
+# change case creation quotas only.
+FEATURE_MINIMUM_PLAN: dict[str, str] = {}
 
 PLAN_RANK = {"free": 0, "go": 1, "pro": 2}
 
