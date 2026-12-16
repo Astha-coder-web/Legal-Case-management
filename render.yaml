@@ -2,9 +2,10 @@ services:
   - type: web
     name: legalsmart-api
     runtime: python
+    rootDir: backend
     plan: starter
-    buildCommand: pip install -r backend/requirements.txt
-    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install -r requirements.txt
+    startCommand: python start.py
     healthCheckPath: /api/health
     envVars:
       - key: APP_ENV

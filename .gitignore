@@ -2,6 +2,7 @@
 node_modules/
 dist/
 dist-ssr/
+.vercel/
 *.local
 
 # Python environments, bytecode, test caches, and generated reports/data

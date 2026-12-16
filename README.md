@@ -1,58 +1,97 @@
 # LegalSmart
 
-LegalSmart is a React/Vite frontend with a FastAPI authentication API backed by MongoDB.
+LegalSmart is a React/Vite frontend with a FastAPI backend and MongoDB Atlas storage. Frontend code and deployment configuration live in `frontend/`; backend code and Python dependencies live in `backend/`.
 
-## Local setup
+## Repository layout
 
-Requirements: Node.js 22.12+ (or 20.19+), Python 3.11+, and a reachable MongoDB instance (local MongoDB or MongoDB Atlas).
+```text
+LegalSmart/
+  frontend/             React, Vite, public assets, Vercel config and npm lockfile
+  backend/              FastAPI app, services, tests, requirements and Render entrypoint
+  scripts/dev.mjs       Local full-stack service launcher
+  pytest.ini            Backend test configuration
+  README.md
+  package.json          Root development orchestration commands
+```
 
-1. Create a Python environment and install the backend dependencies from the repository root:
+The root `package.json` only orchestrates local development and forwards common frontend commands. Frontend dependencies are installed separately in `frontend/`.
 
-   ```powershell
-   py -3.11 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
-   ```
+## Local setup (Windows PowerShell)
 
-   On macOS or Linux, use `python3.11 -m venv .venv` and `./.venv/bin/python -m pip install -r backend/requirements-dev.txt`.
+Requirements: Node.js 22.12+ (or 20.19+), Python 3.11+, and a reachable MongoDB instance.
 
-2. Configure the API environment:
-
-   ```powershell
-   Copy-Item backend\.env.example backend\.env
-   ```
-
-   Edit `backend\.env` and set `MONGODB_URI` to your MongoDB connection string. Set `MONGODB_DATABASE=LegalCases` for accounts, cases, clients, and payments, and `MONGODB_REMINDERS_DATABASE=AllRemainders` for the pending notification queue. Generate a private `JWT_SECRET` of at least 32 characters; for example, run `py -c "import secrets; print(secrets.token_urlsafe(48))"` and paste the result into `backend\.env`. The example keeps this value blank so the API cannot start with a known placeholder secret.
-
-   LegalSmart adds source-linked `knowledge_terms`, `knowledge_lessons`, `knowledge_bookmarks`, `knowledge_progress`, and `knowledge_usage` collections to `LegalCases`. Startup creates indexes and seeds only missing curated terms and lessons; it does not overwrite existing records or remove any database data. Set `LIBRETRANSLATE_URL` to the private LibreTranslate service address (the local default is `http://localhost:5000`). `LIBRETRANSLATE_API_KEY` is optional and should be set only if that service requires a key. `GOOGLE_TRANSLATE_API_KEY` is not used by PDF translation; it remains available only for the separate legacy knowledge dictionary fallback.
-
-3. Install the locked frontend dependencies and start the app from the project root:
+1. Create the backend environment and install its dependencies:
 
    ```powershell
-   npm ci
-   npm run dev
+   py -3.11 -m venv backend\.venv
+   backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
    ```
 
-   The launcher uses the repository's `.venv` when available, then a system Python fallback. It starts FastAPI on port 8000 and Vite on port 5173; Vite proxies `/api` to FastAPI. If LibreTranslate is installed in `.venv` or is already running on port 5000, the launcher also starts or reuses it. Translation features need a configured LibreTranslate service; the rest of the app can run without it. Press Ctrl+C to stop services started by this command. If a port is already serving the expected LegalSmart service, the launcher reuses it; if another process owns a required port, startup reports the service, port, and process ID. Set `LEGALSMART_PYTHON` or `LEGALSMART_LIBRETRANSLATE_EXECUTABLE` to use a specific executable.
+2. Create `backend\.env` from `backend\.env.example` if needed. Set `MONGODB_URI`, `MONGODB_DATABASE=LegalCases`, `MONGODB_REMINDERS_DATABASE=AllRemainders`, and a private `JWT_SECRET` of at least 32 characters. Generate one with `py -c "import secrets; print(secrets.token_urlsafe(48))"`. Keep backend credentials in `backend\.env` only.
 
-   If frontend Firebase or Razorpay checkout is enabled locally, copy `.env.example` to `.env` and fill only the public `VITE_*` values. Leave `VITE_API_BASE_URL` blank so the Vite proxy is used.
+3. Install frontend dependencies and create its public client configuration if needed:
 
-   In PowerShell installations where the execution policy blocks `npm.ps1`, use `npm.cmd ci` and `npm.cmd run dev`.
+   ```powershell
+   npm.cmd --prefix frontend ci
+   if (-not (Test-Path frontend\.env)) { Copy-Item frontend\.env.example frontend\.env }
+   ```
 
-## Deployment: Vercel and Render
+   `frontend\.env` may contain public `VITE_FIREBASE_*` values and the public `VITE_RAZORPAY_KEY_ID`. Leave `VITE_API_BASE_URL` blank for local development. Never put MongoDB, JWT, Razorpay secret or Firebase service-account credentials in frontend variables.
 
-The repository includes `vercel.json` for the Vite build and React Router deep links, plus `render.yaml` for the FastAPI service. Deploy from the repository root. Vercel builds with `npm run build` and serves `dist`; Render installs `backend/requirements.txt`, runs Uvicorn on the platform-provided `$PORT`, and checks `/api/health`.
+4. Start the complete local application from the repository root:
 
-1. Create the Render Blueprint from `render.yaml`. In the Render environment settings, provide the MongoDB Atlas URI, the exact frontend origin, and the public frontend/backend URLs. Keep `MONGODB_DATABASE=LegalCases` and `MONGODB_REMINDERS_DATABASE=AllRemainders`. The blueprint generates a private JWT secret. In MongoDB Atlas, allow the Render service to connect and grant its database user access only to the required database.
-2. Add a custom domain to each service under the same parent domain, such as `app.example.com` for Vercel and `api.example.com` for Render. The API uses secure, host-only `SameSite=Lax` session cookies, so the default `vercel.app` and `onrender.com` domains are cross-site and will not share browser sessions reliably. Set Render `FRONTEND_ORIGINS` to the exact Vercel custom origin (for example `https://app.example.com`), `FRONTEND_URL` and `PUBLIC_APP_URL` to that frontend URL, and `BACKEND_URL` to the API URL. Set `AUTH_COOKIE_SECURE=true`.
-3. In Vercel, import the repository with the project root as the root directory. Set `VITE_API_BASE_URL` to the Render API custom URL, such as `https://api.example.com`, and add the public frontend `VITE_FIREBASE_*`, `VITE_RAZORPAY_KEY_ID` values if those features are enabled. These variables are embedded at build time; redeploy after changing them. Keep all server-side secrets out of Vercel `VITE_*` variables.
-4. Configure integrations only when their credentials and services are ready:
-   - MongoDB Atlas: set `MONGODB_URI` in Render and allow the Render service's outbound connection.
-   - Razorpay: start with test credentials, set `RAZORPAY_ENVIRONMENT=test` and `RAZORPAY_MODE=test`, and configure the Razorpay webhook URL as `https://api.example.com/api/payments/webhooks/razorpay`. Switch to live credentials only after end-to-end test payments and webhook signature verification succeed. Set `RAZORPAYX_CREDENTIAL_ENCRYPTION_KEY` to a generated Fernet key before enabling stored payout accounts.
-   - Firebase: add the Web app's public values to Vercel. Upload the Admin service-account JSON in Render **Environment → Secret Files** as `firebase-service-account.json`, then set `FIREBASE_SERVICE_ACCOUNT_FILE=/etc/secrets/firebase-service-account.json` and `FIREBASE_PROJECT_ID` in Render. The push worker needs a continuously running API process.
-   - LibreTranslate: deploy it as a private service, then set `LIBRETRANSLATE_URL` and optional `LIBRETRANSLATE_API_KEY` in Render. Do not expose this service publicly without access controls.
-5. The FastAPI app runs the case-reminder scheduler inside its API process and uses MongoDB leases to coordinate instances. Keep the Render API on an always-on plan for reminder delivery. Indian Laws uses on-demand Wikipedia search and does not require a separate legislation import worker.
+   ```powershell
+   npm.cmd run dev
+   ```
 
-Before using the deployed site, verify `/api/health`, sign-up/login, profile and team permissions, case creation (including court name), and a test-mode payment/webhook. The code and deployment templates are prepared, but production integrations still require your own service accounts, domains, and credentials.
+   This starts FastAPI on port 8000 and Vite on port 5173. Vite proxies `/api` to FastAPI. If installed in `backend\.venv` or already running, LibreTranslate is also started or reused on port 5000. Stop services started by the launcher with Ctrl+C.
+
+### Start services independently
+
+Frontend, from the repository root:
+
+```powershell
+Set-Location frontend
+npm.cmd run dev
+```
+
+Backend, from the repository root:
+
+```powershell
+Set-Location backend
+.\.venv\Scripts\python.exe start.py
+```
+
+The backend reads `backend\.env` independently of the current directory and uses `PORT` when provided, defaulting to 8000. The frontend uses `VITE_API_BASE_URL` for a deployed API; locally, an empty value uses Vite's `/api` proxy. `LEGALSMART_API_TARGET` can override the local proxy target.
+
+## Deployment
+
+### Vercel frontend
+
+- Connect the repository and set **Root Directory** to `frontend`.
+- Framework preset: **Vite**.
+- Build command: `npm run build`.
+- Output directory: `dist`.
+- The checked-in `frontend/vercel.json` rewrites SPA routes to `index.html`, so direct links and refreshes work.
+- Set `VITE_API_BASE_URL` to the HTTPS Render API origin and add only public `VITE_FIREBASE_*` and `VITE_RAZORPAY_KEY_ID` values as needed. These are embedded at build time; redeploy after changing them.
+
+### Render FastAPI backend
+
+- Create a Blueprint from the root `render.yaml`; it sets the service **Root Directory** to `backend`.
+- Build command: `pip install -r requirements.txt`.
+- Start command: `python start.py`; this binds to `0.0.0.0` and Render's `PORT` and imports the existing `backend.main:app` package correctly.
+- Health check: `/api/health`.
+- Configure `MONGODB_URI`, a private `JWT_SECRET`, exact HTTPS `FRONTEND_ORIGINS`, `FRONTEND_URL`, `PUBLIC_APP_URL`, and `BACKEND_URL` in Render. Keep MongoDB access restricted to the service.
+- Use frontend and API custom domains under the same parent domain when possible (for example `app.example.com` and `api.example.com`) so secure `SameSite=Lax` session cookies work across them. Set `AUTH_COOKIE_SECURE=true` in production.
+
+### Additional services
+
+- LibreTranslate is not started automatically on Vercel or Render. Deploy a private LibreTranslate service with English/Hindi support and configure `LIBRETRANSLATE_URL` and optional `LIBRETRANSLATE_API_KEY` in the backend environment. The local launcher starts it only when an executable is available.
+- For Firebase push notifications, configure the public Firebase Web app values in Vercel. Upload the Admin service-account JSON to Render as a secret file and set `FIREBASE_SERVICE_ACCOUNT_FILE` and `FIREBASE_PROJECT_ID`. Keep the API service continuously running for reminders and push delivery.
+- Razorpay remains server-side for LegalSmart subscription plans. Configure server-side credentials and webhook secrets only in Render; never use real payments during setup verification.
+- The reminder scheduler runs in the FastAPI process and uses MongoDB leases to coordinate instances. Use an always-on backend service. Indian Laws uses on-demand external sources; this architecture does not promise complete or continuously current coverage.
+
+Production still requires your own domains, Atlas network access, and integration credentials. Do not commit local `.env` files or service-account JSON files.
 
 ## LibreTranslate text and PDF translation
 
@@ -187,9 +226,9 @@ npm run lint
 Install Python development requirements first, then run the backend suite from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest backend\tests
+backend\.venv\Scripts\python.exe -m pytest backend\tests
 ```
 
-On macOS or Linux, run `./.venv/bin/python -m pytest backend/tests`.
+On macOS or Linux, run `backend/.venv/bin/python -m pytest backend/tests`.
 
 Backend tests use an in-memory MongoDB substitute and do not require a running database.
