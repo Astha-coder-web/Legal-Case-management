@@ -8,14 +8,10 @@ import readline from 'node:readline'
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.dirname(projectRoot)
-const backendRoot = path.join(projectRoot, 'backend')
-const frontendRoot = path.join(projectRoot, 'frontend')
 const pythonCandidates = [
   process.env.LEGALSMART_PYTHON,
   path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
   path.join(projectRoot, '.venv', 'bin', 'python'),
-  path.join(backendRoot, '.venv', 'Scripts', 'python.exe'),
-  path.join(backendRoot, '.venv', 'bin', 'python'),
   path.join(workspaceRoot, '.venv', 'Scripts', 'python.exe'),
 ]
 const backendPython = pythonCandidates.find((candidate) => candidate && existsSync(candidate))
@@ -27,7 +23,6 @@ const configuredLibreTranslateExe = process.env.LEGALSMART_LIBRETRANSLATE_EXECUT
 const libreTranslateCandidates = [
   configuredLibreTranslateExe,
   path.join(projectRoot, '.venv', platformVenvBin, platformExecutable),
-  path.join(backendRoot, '.venv', platformVenvBin, platformExecutable),
   path.join(workspaceRoot, '..', 'LibreTranslate', '.venv', platformVenvBin, platformExecutable),
 ]
 const libreTranslateExe = configuredLibreTranslateExe
@@ -101,12 +96,12 @@ const serviceSpecs = [
     url: `http://${host}:${ports.frontend}/`,
     ready: isFrontendReady,
     command: process.execPath,
-    args: [path.join(frontendRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', host, '--port', String(ports.frontend), '--strictPort'],
+    args: [path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', host, '--port', String(ports.frontend), '--strictPort'],
     env: {
       ...process.env,
       LEGALSMART_API_TARGET: `http://${host}:${ports.backend}`,
     },
-    cwd: frontendRoot,
+    cwd: projectRoot,
     timeout: 30_000,
   },
 ]
@@ -309,7 +304,7 @@ async function run() {
   const requiredPaths = [
     ...(existsSync(backendPython) ? [['FastAPI Python environment', backendPython]] : []),
     ...(configuredLibreTranslateExe ? [['LibreTranslate executable', configuredLibreTranslateExe]] : []),
-    ['local Vite executable', path.join(frontendRoot, 'node_modules', 'vite', 'bin', 'vite.js')],
+    ['local Vite executable', path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js')],
   ]
   const missing = requiredPaths.filter(([, filePath]) => !existsSync(filePath))
   if (missing.length) {

@@ -1,15 +1,15 @@
 const navigation = [
   { id: 'overview', label: 'Overview', icon: '○' },
   { id: 'create-case', label: 'Create new case', icon: '+' },
-  { id: 'clients', label: 'All Clients', icon: '♧' },
-  { id: 'cases', label: 'View all Cases', icon: '▤' },
+  { id: 'cases', label: 'View all cases', icon: '▤' },
+  { id: 'payments', label: 'Payments & billing', icon: '$' },
+  { id: 'plans', label: 'Plans & pricing', icon: '◇' },
+  { id: 'clients', label: 'All clients', icon: '♧' },
   { id: 'dictionary', label: 'Dictionary', icon: 'Aa' },
-  { id: 'knowledge', label: 'Legal Knowledge Hub', icon: 'Aa' },
-  { id: 'translate-pdf', label: 'Translate legal document', icon: '文' },
-  { id: 'payments', label: 'Payment records', icon: '$' },
-  { id: 'plans', label: 'Plans and pricing', icon: '◇' },
-  { id: 'settings', label: 'Settings', icon: '⚙' },
+  { id: 'knowledge', label: 'Legal knowledge hub', icon: 'Aa' },
+  { id: 'translate-pdf', label: 'Translate legal documents', icon: '文' },
   { id: 'legal-review', label: 'Legal data review', icon: '§', adminOnly: true },
+  { id: 'settings', label: 'Settings', icon: '⚙' },
 ]
 
 const sidebarLayoutClassName = [

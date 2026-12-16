@@ -162,7 +162,7 @@ def test_payment_records_are_profile_scoped_and_follow_payment_permissions(api):
 
 
 def test_professional_payment_routes_are_removed_but_plan_checkout_remains():
-    routes = set(app.openapi()["paths"])
+    routes = {route.path for route in app.routes}
     assert "/api/payments/transactions" not in routes
     assert "/api/payments/razorpay/verify" not in routes
     assert "/api/payments/payouts" not in routes
