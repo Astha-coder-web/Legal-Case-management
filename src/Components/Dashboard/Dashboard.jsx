@@ -76,7 +76,7 @@ const validDashboardPages = new Set([
   'legal-review', 'translate-pdf', 'settings',
 ])
 
-export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanceChange, settings, settingsLoaded, settingsError, onSettingsChange, onRetrySettings }) {
+export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanceChange, settings, settingsLoaded, settingsError, onSettingsChange, onRetrySettings: _onRetrySettings }) {
   const { user, error: authError, setPage, logout, busy: authBusy } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
@@ -571,92 +571,6 @@ export default function Dashboard({ theme, themeMode, onToggleTheme, onAppearanc
     }
   }
 
-  function renderPage() {
-    if (loading) {
-      return <div className="workspace-loading" aria-live="polite">Loading your workspace…</div>
-    }
-    switch (page) {
-      case 'create-case':
-        return (
-          <CreateCasePage
-            key={editingCase?.id || 'new-case'}
-            busy={saving}
-            caseItem={editingCase}
-            clients={clients}
-            members={profileMembers}
-            onCancel={() => {
-              setEditingCase(null)
-              setPage('overview')
-            }}
-            onSave={saveCase}
-          />
-        )
-      case 'cases':
-        return (
-          <CasesPage
-            cases={allProfileCases}
-            clients={allProfileClients}
-            profiles={profileOverview}
-            region={settings?.language_preferences}
-            onCreate={() => {
-              setEditingCase(null)
-              setPage('create-case')
-            }}
-            onDelete={deleteCase}
-            onEdit={(item) => {
-              setEditingCase(item)
-              setPage('create-case')
-            }}
-          />
-        )
-      case 'payments':
-        return <PaymentsPage
-          key={activeProfile?.id || 'no-profile'}
-          clients={clients}
-          profile={activeProfile}
-          teamMembers={profileMembers}
-          canReadPayments={isActiveProfileOwner || ['read_only', 'read_write'].includes(activeProfile?.payment_permission)}
-          canWritePayments={isActiveProfileOwner || activeProfile?.payment_permission === 'read_write'}
-          lawyerName={settings?.profile?.firm_name || settings?.organization?.firm_name || user?.name || activeProfile?.name || ''}
-        />
-      case 'clients':
-        return <ClientsPage busy={saving} clients={clients} onSave={saveClient} />
-      case 'dictionary':
-        return <DictionaryPage
-          isAdmin={user?.is_admin}
-          onSaveBookmark={saveDictionaryBookmark}
-        />
-      case 'knowledge':
-        return <KnowledgeHubPage />
-      case 'legal-review':
-        return user?.is_admin ? <LegalDataReviewPage /> : <DashboardHome cases={cases} clients={clients} initialReportState={reportReturnState} onNavigate={setPage} profiles={profiles} region={settings?.language_preferences} />
-      case 'translate-pdf':
-        return <PdfTranslatorPage />
-      case 'settings':
-        if (!settingsLoaded) return <div className="workspace-loading" aria-live="polite">Loading your settings…</div>
-        if (!settings && settingsError) return <div className="content-card settings-load-failure"><span className="eyebrow">SETTINGS</span><h2>Settings could not be loaded</h2><p>Reload your account preferences before editing them.</p><button className="primary-button compact-button" onClick={onRetrySettings} type="button">Try again</button></div>
-        return <SettingsPage
-          onAppearanceChange={onAppearanceChange}
-          onSettingsChange={onSettingsChange}
-          settings={settings}
-          settingsLoaded={settingsLoaded}
-          themeMode={themeMode}
-          user={user}
-        />
-      default:
-        return (
-          <DashboardHome
-            cases={cases}
-            clients={clients}
-            initialReportState={reportReturnState}
-            profiles={profiles}
-                onEditCase={(item, reportState) => openCaseEditor(item, '/dashboard', reportState)}
-            onNavigate={setPage}
-            region={settings?.language_preferences}
-          />
-        )
-    }
-  }
 
   // Determine active sidebar page from current route
   function handleNavigate(page) {

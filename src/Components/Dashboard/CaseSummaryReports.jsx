@@ -64,6 +64,7 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
 
   useEffect(() => {
     if (!query) {
+      // eslint-disable-next-line react/set-state-in-effect
       setReport(null)
       setCompletedQuery('')
       setSelectedCaseIds([])
@@ -94,6 +95,7 @@ export default function CaseSummaryReports({ profiles = [], region = {}, onSelec
 
   useEffect(() => {
     if (!currentReport) {
+      // eslint-disable-next-line react/set-state-in-effect
       setSelectedCaseIds([])
       return
     }

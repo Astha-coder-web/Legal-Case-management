@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../Auth/useAuth.js'
 
 function Login() {
-  const { user, notice, error, busy, login, showSignup } = useAuth()
+  const { user, notice, error, busy, login } = useAuth()
   const [showPassword, setShowPassword] = useState(false)
 
   function handleSubmit(event) {

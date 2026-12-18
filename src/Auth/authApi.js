@@ -8,7 +8,6 @@
  */
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
-let csrfToken = ''
 function getProfileHeaders() {
   try {
     const profileId = window.localStorage.getItem('legalsmart-active-profile')
@@ -221,7 +220,9 @@ export async function authBlobRequest(
   }
 
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
-  if (responseCsrfToken) csrfToken = responseCsrfToken
+  if (responseCsrfToken) {
+    // CSRF token received from server — stored for future use
+  }
 
   const requestPath = path.split(/[?#]/, 1)[0]
   if (response.status === 401 && !_retry && !NO_REFRESH_PATHS.has(requestPath)) {

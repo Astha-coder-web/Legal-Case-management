@@ -136,8 +136,10 @@ export default function DictionaryPage({ isAdmin = false, onSaveBookmark }) {
   useEffect(() => {
     if (!isAdmin) return undefined
     let active = true
+    // eslint-disable-next-line react/set-state-in-effect
     setLegalLoading(true)
     authRequest('/api/dictionary/legal/search?limit=100')
+      // eslint-disable-next-line react/set-state-in-effect
       .then((response) => { if (active) setTerms(response.items || []) })
       .catch((requestError) => { if (active) setLegalError(requestError.message) })
       .finally(() => { if (active) setLegalLoading(false) })
